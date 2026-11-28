@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLOCKVERSE: Friends &amp; Chaos</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body data-mode="title">
+<canvas id="scene" aria-label="BLOCKVERSE: a voxel sandbox world reshaped by chaos events"></canvas>
+<div id="vignette"></div>
+
+<!-- The heads-up display: vitals, region, chaos meter, hotbar, level, toasts. -->
+<div id="hud">
+  <div id="crosshair"><span></span><span></span></div>
+
+  <div class="panel vitals">
+    <div id="hearts" class="hearts"></div>
+    <div class="meter stamina"><i id="stamina-fill"></i><b>STAMINA</b></div>
+    <div class="meter hunger"><i id="hunger-fill"></i><b>HUNGER</b></div>
+  </div>
+
+  <div class="panel region-box">
+    <div id="region-name">ENCHANTED FOREST</div>
+    <div id="clock">DAY 1 · 06:00</div>
+    <div id="weather-line">Clear skies</div>
+  </div>
+
+  <div class="panel chaos-box" id="chaos-box">
+    <div class="chaos-head"><span id="chaos-label">CHAOS</span><span id="chaos-timer">--</span></div>
+    <div id="chaos-title">Stable for now</div>
+    <div id="chaos-objective">Next chaos event soon</div>
+    <div id="chaos-reward"></div>
+    <div class="chaos-track"><i id="chaos-fill"></i></div>
+  </div>
+
+  <div id="boss-bar" class="panel boss hidden">
+    <div class="boss-name" id="boss-name">THE CHAOS KING</div>
+    <div class="boss-track"><i id="boss-fill"></i></div>
+    <div class="boss-note" id="boss-note">He is awake.</div>
+  </div>
+
+  <div id="compass"><span id="compass-needle">N</span></div>
+
+  <div class="panel level-box">
+    <div id="class-chip">WARRIOR · Lv 1</div>
+    <div class="xp-track"><i id="xp-fill"></i></div>
+    <div id="xp-text">0 / 100 XP</div>
+  </div>
+
+  <div id="hotbar"></div>
+  <div id="slot-name"></div>
+
+  <div id="toasts"></div>
+  <div id="mission-chip" class="panel">
+    <b>DAILY</b> <span id="mission-text">Mine 30 blocks</span> <i id="mission-progress">0/30</i>
+  </div>
+  <div id="hint-line">WASD move · SPACE jump · hold LMB mine · RMB place · E ability · TAB codex · ESC pause</div>
+</div>
+
+<div id="screen-title" class="screen">
+  <div class="title-left">
+    <div class="logo">BLOCK<span>VERSE</span></div>
+    <div class="tagline">Friends &amp; Chaos</div>
+    <div class="kicker">A voxel sandbox where the weather has opinions</div>
+    <p class="pitch">A hands-built voxel world where the sky keeps rewriting itself.<br>Mine, build, fight — and survive the Chaos Events.</p>
+    <div class="menu" id="menu-main">
+      <button data-action="play">▶ ENTER THE VERSE</button>
+      <button data-action="trials">◈ TRIALS (mini-games)</button>
+      <button data-action="codex">✦ CODEX</button>
+    </div>
+    <div class="title-tips">
+      <div><b>THE TWIST</b> — the world mutates live: meteors carve craters of star-metal, lava rises, storms freeze the ground, treasure hides, gold rains.</div>
+      <div id="title-save">No save yet — a fresh world will grow.</div>
+    </div>
+  </div>
+  <div class="title-right">
+    <div class="event-roll"><b>CHAOS FORECAST</b><span id="event-roll-1">Meteor Apocalypse</span><span id="event-roll-2">Lava Flood</span><span id="event-roll-3">Freezing Storm</span><span id="event-roll-4">Treasure Hunt</span><span id="event-roll-5">Golden Rain</span></div>
+    <div class="build-badge">build 1.0 · runs offline · made for make.fun</div>
+  </div>
+</div>
+
+<div id="screen-pause" class="screen hidden">
+  <div class="modal">
+    <h2>PAUSED</h2>
+    <div class="menu">
+      <button data-action="resume">▶ RESUME</button>
+      <button data-action="class">⚔ SWITCH CLASS</button>
+      <button data-action="trials">◈ TRIALS</button>
+      <button data-action="codex">✦ CODEX</button>
+      <button data-action="newgame">↺ NEW WORLD</button>
+    </div>
+    <p class="fineprint">The Chaos Clock keeps ticking in real time — only the world waits.</p>
+  </div>
+</div>
+
+<div id="screen-dead" class="screen hidden">
+  <div class="modal death">
+    <h2>YOU FELL TO CHAOS</h2>
+    <p id="death-line">The world got the better of you.</p>
+    <div class="stat-row"><span>Chaos survived</span><b id="death-events">0 events</b></div>
+    <div class="stat-row"><span>Blocks mined</span><b id="death-mined">0</b></div>
+    <div class="stat-row"><span>Bosses felled</span><b id="death-bosses">0</b></div>
+    <div class="menu">
+      <button data-action="respawn">↺ RISE AGAIN</button>
+      <button data-action="title">⌂ TITLE SCREEN</button>
+    </div>
+  </div>
+</div>
+
+<div id="screen-victory" class="screen hidden">
+  <div class="modal victory">
+    <h2>THE CHAOS KING FALLS</h2>
+    <p>The verse settles. For now.</p>
+    <div class="menu">
+      <button data-action="resume">▶ KEEP BUILDING</button>
+      <button data-action="title">⌂ TITLE SCREEN</button>
+    </div>
+  </div>
+</div>
+
+<div id="panel-codex" class="panel-screen hidden">
+  <div class="codex-grid">
+    <section id="codex-craft">
+      <h3>CRAFTING</h3>
+      <p class="small">Click a recipe. Costs come out of your pack.</p>
+      <div id="recipe-list"></div>
+    </section>
+    <section>
+      <h3>PACK</h3>
+      <div id="pack-list"></div>
+    </section>
+    <section>
+      <h3>MISSIONS</h3>
+      <div id="mission-list"></div>
+      <h3>ACHIEVEMENTS</h3>
+      <div id="achievement-list"></div>
+    </section>
+    <section>
+      <h3>CLASSES</h3>
+      <div id="class-list"></div>
+      <p class="small">Ability: <b>E</b> · costs stamina</p>
+    </section>
+  </div>
+  <div class="codex-foot"><span>TAB or ESC to close</span><span id="codex-stats"></span></div>
+</div>
+
+<div id="panel-trials" class="panel-screen hidden">
+  <div class="trials-head">
+    <h2>TRIALS</h2>
+    <p>Three self-contained runs inside the verse. Each pays XP and star-metal.</p>
+  </div>
+  <div id="trial-list"></div>
+</div>
+
+<div id="overlay-flash"></div>
+<div id="overlay-frost"></div>
+<div id="overlay-lava"></div>
+<div id="minigame-hud" class="panel hidden">
+  <div id="trial-name">PARKOUR</div>
+  <div id="trial-info">Reach the beacon</div>
+  <div id="trial-timer">60.0</div>
+</div>
+
+<script src="./vendor/three.min.js"></script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
