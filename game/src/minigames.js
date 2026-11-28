@@ -164,7 +164,6 @@ export class Trials {
       trial.timer = 115;
       trial.spawn = { x: 20.5, y: 26, z: 64.5 };
       trial.checkpoint = trial.spawn;
-      trial.mark = this.markGoal(trial, 110, 46, 64);
       trial.info = 'Reach the gold beacon — fall and you restart at the last island.';
     } else if (id === 'arena') {
       trial.timer = 170;
@@ -175,17 +174,21 @@ export class Trials {
         ['riftling', 'riftling', 'sandstalker', 'sandstalker', 'riftling'],
         ['brute', 'riftling', 'riftling', 'riftling', 'riftling'],
       ];
-      this.spawnWave(trial, 0);
     } else {
       trial.timer = 120;
       trial.spawn = { x: 64.5, y: 21, z: 64.5 };
       trial.info = 'Collect 8 chaos shards before the BOTs do.';
-      this.placeShards(trial, 10);
-      this.spawnRacers(trial);
     }
     trial.world.spawn = trial.spawn;
     this.active = trial;
+    // The trial world swap clears every entity, so the scene is filled only after the session begins.
     this.game.beginTrialSession(trial);
+    if (id === 'parkour') trial.mark = this.markGoal(trial, 110, 46, 64);
+    else if (id === 'arena') this.spawnWave(trial, 0);
+    else {
+      this.placeShards(trial, 10);
+      this.spawnRacers(trial);
+    }
   }
 
   markGoal(trial, x, y, z) {

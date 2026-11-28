@@ -102,12 +102,16 @@ export class Ui {
   }
 
   fillTitle() {
-    const save = this.game.readSave();
+    // A staged screenshot is a fresh world by design, never somebody's save.
+    const save = this.game.ignoreSave ? null : this.game.readSave();
     const el = $('title-save');
     if (el) {
-      el.textContent = save
-        ? `SAVE FOUND — Day ${save.day ?? 1}, level ${save.progress?.level ?? 1}, ${save.progress?.stats?.mined ?? 0} blocks mined. ENTER THE VERSE continues it.`
-        : 'No save yet — a fresh world will grow.';
+      if (save) {
+        const mined = save.progress?.stats?.mined ?? 0;
+        el.textContent = `SAVE FOUND — Day ${save.day ?? 1}, level ${save.progress?.level ?? 1}, ${mined} block${mined === 1 ? '' : 's'} mined. ENTER THE VERSE continues it.`;
+      } else {
+        el.textContent = 'A fresh world is waiting — four regions, crystal caves and floating isles.';
+      }
     }
     if (this.filledTitle) return;
     this.filledTitle = true;
