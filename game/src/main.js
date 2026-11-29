@@ -1,8 +1,9 @@
-// Boot BLOCKVERSE and run the one loop. ?seed=N replays a dimension; ?shot=title|play|build|boss
-// stages a screenshot scene and renders it once, synchronously, for a headless capture.
+// Boot BLOCKVERSE and run the one loop. ?seed=N replays a dimension; ?shot=<showcase>
+// stages a screenshot scene (canonical or chaos-event variant) and renders it
+// once, synchronously, for a headless capture.
 
 import { Game } from './game.js';
-import { stageShot } from './shots.js';
+import { captureShowcaseScene } from './screenshot-showcase.js';
 import { Ui } from './ui.js';
 
 const params = new URLSearchParams(window.location.search);
@@ -73,7 +74,7 @@ function loop(now) {
 loop.last = performance.now();
 
 if (shot) {
-  stageShot(game, shot);
+  window.__shotManifest = captureShowcaseScene(game, shot);
   document.body.classList.add('shot');
 } else {
   requestAnimationFrame(loop);
