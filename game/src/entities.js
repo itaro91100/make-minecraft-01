@@ -3,6 +3,7 @@
 
 import { BOSSES, BLOCK } from './config.js';
 import { clamp } from './rng.js';
+import { buildChaosKing } from './boss-chaos-king.js';
 
 let nextId = 1;
 
@@ -42,7 +43,7 @@ function buildBody(THREE, kind, color, scale = 1) {
     part(THREE, g, 0.08, 0.08, 0.04, '#eaffb0', 0.16, 0.9, 0.32);
     part(THREE, g, 0.1, 0.56, 0.1, color, -0.4, 0.3, 0);
     part(THREE, g, 0.1, 0.56, 0.1, color, 0.4, 0.3, 0);
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.05, 6, 18), new THREE.MeshBasicMaterial({ color: '#baffd0' }));
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.05, 6, 18), new THREE.MeshLambertMaterial({ color: '#baffd0', emissive: '#baffd0', emissiveIntensity: 0.5 }));
     halo.rotation.x = Math.PI / 2;
     halo.position.y = 1.22;
     g.add(halo);
@@ -94,7 +95,7 @@ function buildBody(THREE, kind, color, scale = 1) {
     part(THREE, g, 1.5, 1.3, 1.2, '#3c2a68', 0, 3.2, 0);
     part(THREE, g, 0.3, 0.2, 0.1, '#c084fc', -0.35, 3.3, 0.62);
     part(THREE, g, 0.3, 0.2, 0.1, '#c084fc', 0.35, 3.3, 0.62);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.1, 0.16, 8, 30), new THREE.MeshBasicMaterial({ color: '#9d7bff' }));
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.1, 0.16, 8, 30), new THREE.MeshLambertMaterial({ color: '#9d7bff', emissive: '#9d7bff', emissiveIntensity: 0.5 }));
     ring.rotation.x = Math.PI / 2;
     ring.position.y = 1.7;
     g.add(ring);
@@ -128,22 +129,12 @@ function buildBody(THREE, kind, color, scale = 1) {
     part(THREE, g, 0.25, 0.9, 0.25, color, -0.5, 1.0, -1.1, 'earL');
     part(THREE, g, 0.25, 0.9, 0.25, color, 0.5, 1.0, -1.1, 'earR');
   } else if (kind === 'king') {
-    part(THREE, g, 1.5, 2.1, 1.0, '#2a1030', 0, 1.2, 0);
-    part(THREE, g, 1.0, 1.0, 0.9, color, 0, 2.7, 0);
-    part(THREE, g, 0.2, 0.16, 0.1, '#ffe066', -0.22, 2.8, 0.47);
-    part(THREE, g, 0.2, 0.16, 0.1, '#ffe066', 0.22, 2.8, 0.47);
-    part(THREE, g, 1.5, 0.22, 1.0, '#ffd166', 0, 3.35, 0);
-    for (let i = -2; i <= 2; i += 1) part(THREE, g, 0.14, 0.4 + Math.abs(i) * -0.08, 0.14, '#ffd166', i * 0.28, 3.6, 0);
-    const wingL = part(THREE, g, 2.4, 0.1, 1.4, '#7a2f8a', -1.4, 2.2, 0.3, 'wingL');
-    const wingR = part(THREE, g, 2.4, 0.1, 1.4, '#7a2f8a', 1.4, 2.2, 0.3, 'wingR');
-    wingL.rotation.z = 0.4;
-    wingR.rotation.z = -0.4;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.12, 8, 32), new THREE.MeshBasicMaterial({ color: '#ff4dd2' }));
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 1.9;
-    g.add(ring);
-    g.userData.halo = ring;
-    g.userData.wings = [wingL, wingR];
+    // THE CHAOS KING uses the full detailed model (horns, crown, wings,
+    // glowing eyes, chest rift, tail, orbiting shards) from
+    // boss-chaos-king.js — not the simple stand-in that used to live here.
+    // The stand-in had no horns and read as a dark monolith; it was the
+    // single biggest visual weakness in the boss shot.
+    return buildChaosKing(THREE, color, scale);
   } else if (kind === 'companion') {
     part(THREE, g, 0.5, 0.7, 0.3, color, 0, 0.45, 0);
     part(THREE, g, 0.44, 0.4, 0.4, '#e8c9a0', 0, 1.02, 0);
@@ -239,7 +230,9 @@ export class Entities {
       const texture = new this.THREE.CanvasTexture(canvas);
       const sprite = new this.THREE.Sprite(new this.THREE.SpriteMaterial({ map: texture, depthTest: false }));
       sprite.scale.set(2.6, 0.5, 1);
-      sprite.position.y = 2.4 * entity.scale;
+      // Tall bodies (the Chaos King is ~7 blocks at scale 1) carry the
+      // label above the head, not at chest height.
+      sprite.position.y = (body.userData.labelHeight ?? 2.4) * entity.scale;
       group.add(sprite);
     }
     group.position.set(pos.x, pos.y, pos.z);

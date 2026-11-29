@@ -493,8 +493,8 @@ export class Game {
   }
 
   /** Spawn a boss from the entity table (used by the boss-raid event too). */
-  spawnBoss(id, pos) {
-    if (id === 'king') return spawnChaosKing(this, pos);
+  spawnBoss(id, pos, opts = {}) {
+    if (id === 'king') return spawnChaosKing(this, pos, opts);
     return this.entities.spawnBoss(id, pos);
   }
 
@@ -753,9 +753,9 @@ export class Game {
     if (Math.hypot(x - p.x, z - p.z) < 3) this.hurtPlayer(12, 'lava rain');
   }
 
-  spawnPickup(kind, pos) {
+  spawnPickup(kind, pos, scale = 1) {
     const colors = { crystal: '#57e6d8', scale: '#ff5a6a', light: '#ffe066', skycrystal: '#8fb3ff', gold: '#ffd166' };
-    const entry = this.renderer.pickup(pos, colors[kind] ?? '#57e6d8');
+    const entry = this.renderer.pickup(pos, colors[kind] ?? '#57e6d8', scale);
     entry.kind = kind;
     entry.amount = 1;
     this.pickups.push(entry);

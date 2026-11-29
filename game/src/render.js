@@ -266,15 +266,30 @@ export class Renderer {
     while (this.particles.pool.length > this.particles.count) this.particles.pool.shift();
   }
 
-  /** A falling meteor: a glowing head with a trail, removed on impact. */
+  /** A falling meteor: a dark rock with a molten leading edge and a flame trail, removed on impact. */
   meteor(from, to, color = '#ff7a3d', duration = 0.85) {
     const group = new THREE.Group();
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.55, 8, 6), new THREE.MeshBasicMaterial({ color }));
+    // The same treatment as the MeteorSystem: a dark basalt head with a hot
+    // leading face and a cone flame trail, so the sky-show streaks read as
+    // falling rocks instead of glowing balls.
+    const head = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.7, 0),
+      new THREE.MeshLambertMaterial({ color: '#4a2c1e', emissive: '#ff5a1f', emissiveIntensity: 0.25 }),
+    );
     group.add(head);
-    for (let i = 1; i <= 6; i += 1) {
-      const tail = new THREE.Mesh(new THREE.SphereGeometry(0.5 - i * 0.06, 6, 4), new THREE.MeshBasicMaterial({ color: i % 2 ? '#ffd166' : color, transparent: true, opacity: 0.7 - i * 0.1 }));
-      tail.position.set(0.1 * i, 0.55 * i, 0.08 * i);
-      group.add(tail);
+    const hot = new THREE.Mesh(new THREE.SphereGeometry(0.34, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffe9a8' }));
+    hot.position.set(0, -0.55, 0);
+    group.add(hot);
+    const dir = new THREE.Vector3(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
+    const behind = dir.clone().multiplyScalar(-1);
+    for (let i = 0; i < 6; i += 1) {
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.42 - i * 0.05, 1.4, 7),
+        new THREE.MeshBasicMaterial({ color: i < 2 ? '#ffd166' : i < 4 ? '#ff7a3d' : '#ff4d2e', transparent: true, opacity: 0.9 - i * 0.1 }),
+      );
+      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), behind);
+      cone.position.copy(behind).multiplyScalar(1.1 + i * 0.85);
+      group.add(cone);
     }
     group.position.set(from.x, from.y, from.z);
     this.scene.add(group);
@@ -283,13 +298,36 @@ export class Renderer {
 
   portal(pos, color = '#b46bff') {
     const group = new THREE.Group();
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.16, 8, 28), new THREE.MeshBasicMaterial({ color }));
+    // A shaded ring inside a stone frame, so the portal reads as a physical
+    // gateway standing on the ground — not a flat decal pasted on the scene.
+    // The old MeshBasicMaterial torus had no shading and no depth at all.
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(1.5, 0.24, 10, 28),
+      new THREE.MeshLambertMaterial({ color, emissive: color, emissiveIntensity: 0.6 }),
+    );
     group.add(ring);
-    const inner = new THREE.Mesh(new THREE.CircleGeometry(1.4, 24), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35, side: THREE.DoubleSide }));
+    const innerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.95, 0.07, 8, 24),
+      new THREE.MeshLambertMaterial({ color: '#ffffff', emissive: color, emissiveIntensity: 0.5 }),
+    );
+    group.add(innerRing);
+    const inner = new THREE.Mesh(new THREE.CircleGeometry(1.4, 24), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, side: THREE.DoubleSide }));
     group.add(inner);
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 14, 6), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 }));
     beam.position.y = 7;
     group.add(beam);
+    const frameMat = new THREE.MeshLambertMaterial({ color: '#2a1d4a', emissive: '#2a1d4a', emissiveIntensity: 0.25 });
+    for (const side of [-1, 1]) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.5, 3.8, 0.5), frameMat);
+      pillar.position.set(side * 1.85, 0, 0);
+      group.add(pillar);
+    }
+    const lintel = new THREE.Mesh(
+      new THREE.BoxGeometry(4.3, 0.45, 0.5),
+      new THREE.MeshLambertMaterial({ color: '#ffd166', emissive: '#ffd166', emissiveIntensity: 0.5 }),
+    );
+    lintel.position.set(0, 1.95, 0);
+    group.add(lintel);
     group.position.set(pos.x, pos.y + 1.6, pos.z);
     this.scene.add(group);
     this.portals.push({ group, ring, inner });
@@ -319,27 +357,47 @@ export class Renderer {
 
   beacon(pos, color = '#8fb3ff') {
     const group = new THREE.Group();
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.12, 8, 24), new THREE.MeshBasicMaterial({ color }));
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(1.1, 0.16, 8, 24),
+      new THREE.MeshLambertMaterial({ color, emissive: color, emissiveIntensity: 0.55 }),
+    );
     ring.rotation.x = Math.PI / 2;
     group.add(ring);
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.05, 12, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5 }));
+    // A tapered light column, wide at the base so it reads as a beam rising
+    // from a source — not a thin stick — standing on a stone base.
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.46, 12, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5 }));
     beam.position.y = 6;
     group.add(beam);
     const core = new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffffff' }));
     group.add(core);
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.62, 0.75, 0.35, 8),
+      new THREE.MeshLambertMaterial({ color: '#3a3340', emissive: '#3a3340', emissiveIntensity: 0.2 }),
+    );
+    base.position.y = 0.17;
+    group.add(base);
     group.position.set(pos.x, pos.y + 0.8, pos.z);
     this.scene.add(group);
     this.beacons.push({ group, ring, pos });
     return { group, pos };
   }
 
-  pickup(pos, color = '#57e6d8') {
+  /** A real light in the scene (a rim/back light for a boss, a warm key light). Three r186 runs physical lighting, so a point light needs candela-scale intensity to read at 8–12 blocks. */
+  addPointLight(pos, color = '#ffffff', intensity = 120, distance = 45) {
+    const light = new THREE.PointLight(color, intensity, distance, 1.8);
+    light.position.set(pos.x, pos.y, pos.z);
+    this.scene.add(light);
+    return light;
+  }
+
+  pickup(pos, color = '#57e6d8', scale = 1) {
     const group = new THREE.Group();
     const core = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.55), new THREE.MeshBasicMaterial({ color }));
     group.add(core);
     const halo = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.06, 6, 18), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.6 }));
     halo.rotation.x = Math.PI / 2;
     group.add(halo);
+    group.scale.setScalar(scale);
     group.position.set(pos.x, pos.y, pos.z);
     this.scene.add(group);
     const entry = { group, core, halo, pos: { ...pos }, baseY: pos.y, age: 0 };

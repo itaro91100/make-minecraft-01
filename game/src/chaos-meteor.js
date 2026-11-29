@@ -78,37 +78,79 @@ export class MeteorSystem {
   /**
    * Spawn a meteor. opts: target, radius, fromHeight, duration, damage, quiet.
    * The warning marker exists from the first frame, so the event always telegraphs.
+   * The rock is a DARK basalt boulder with a molten leading edge and a long
+   * flame streak — it must read as a falling ROCK, not a glowing orb. The old
+   * build (bright-orange core + 7-unit glow sprite + 11 small spheres) read
+   * as a sun; the glow is now a tight halo and the trail is a real streak.
    */
   spawnMeteor(opts = {}) {
     const game = this.game;
     const target = opts.target ? { ...opts.target, y: opts.target.y ?? game.world.surfaceY(opts.target.x, opts.target.z) }
       : this.chooseTarget(opts.near, opts.spread ?? 22, opts.offsetZ ?? 0);
     const radius = opts.radius ?? 3.3;
+    const from = {
+      x: target.x + (opts.fromOffsetX ?? 7),
+      y: target.y + (opts.fromHeight ?? 46),
+      z: target.z + (opts.fromOffsetZ ?? 6),
+    };
+    // The flight path, so the fire trail streams behind the rock along its
+    // real direction (mostly downward), not straight up.
+    const flight = { x: target.x + 0.5 - from.x, y: target.y + 0.6 - from.y, z: target.z + 0.5 - from.z };
+    const flightLen = Math.hypot(flight.x, flight.y, flight.z) || 1;
+    const behind = { x: -flight.x / flightLen, y: -flight.y / flightLen, z: -flight.z / flightLen };
     const group = new THREE.Group();
     const core = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.9, 1),
-      new THREE.MeshBasicMaterial({ color: opts.color ?? '#ffb35c' }),
+      new THREE.IcosahedronGeometry(1.3, 1),
+      // Dark basalt that reads as a ROCK: the old emissive 0.55 made the
+      // whole boulder glow orange, so it read as a ball of fire. A low
+      // emissive keeps the rock dark; the molten look comes from the hot
+      // leading edge and the flame trail, not the whole body.
+      new THREE.MeshLambertMaterial({ color: '#4a2c1e', emissive: '#ff5a1f', emissiveIntensity: 0.25 }),
     );
     group.add(core);
+    // Molten leading edge: the hot face that leads the fall.
+    const hotSpot = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.55, 0),
+      new THREE.MeshBasicMaterial({ color: '#ffe9a8' }),
+    );
+    hotSpot.position.set(-behind.x * 0.95, -behind.y * 0.95, -behind.z * 0.95);
+    group.add(hotSpot);
     const shell = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(1.35, 0),
-      new THREE.MeshBasicMaterial({ color: '#ff5a1f', transparent: true, opacity: 0.42, wireframe: true }),
+      new THREE.IcosahedronGeometry(1.45, 0),
+      new THREE.MeshBasicMaterial({ color: '#ff7a3d', transparent: true, opacity: 0.22, wireframe: true }),
     );
     group.add(shell);
-    group.add(glowSprite('#ff8a3d', 7));
+    group.add(glowSprite('#ff8a3d', 1.4));
+    // A long flame streak: 9 cones that shrink and cool along the flight
+    // path (wide and white-hot at the rock, tapering to a dark tip), then
+    // 5 dark smoke puffs at the tail. Cones point along `behind`. The cones
+    // are spaced wide enough to read as a streak of separate flames, not
+    // one merged blob.
+    const up = new THREE.Vector3(0, 1, 0);
+    const behindVec = new THREE.Vector3(behind.x, behind.y, behind.z);
+    const flameColors = ['#fff3c4', '#ffe9a8', '#ffd166', '#ff9a3d', '#ff7a3d', '#ff5a1f', '#ff4d2e', '#c23a1e', '#8a2a14'];
     const trail = [];
-    for (let i = 1; i <= 11; i += 1) {
-      const chunk = new THREE.Mesh(
-        new THREE.SphereGeometry(Math.max(0.16, 0.78 - i * 0.055), 6, 5),
-        new THREE.MeshBasicMaterial({
-          color: i % 3 === 0 ? '#ffd166' : i % 2 ? '#ff7a3d' : '#ff4d2e',
-          transparent: true,
-          opacity: Math.max(0.08, 0.8 - i * 0.06),
-        }),
+    for (let i = 0; i < 9; i += 1) {
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.62 - i * 0.05, 2.4, 7),
+        new THREE.MeshBasicMaterial({ color: flameColors[i], transparent: true, opacity: 0.95 - i * 0.07 }),
       );
-      chunk.position.set(0, 1.1 + i * 0.72, 0);
-      group.add(chunk);
-      trail.push(chunk);
+      cone.quaternion.setFromUnitVectors(up, behindVec);
+      const d = 1.8 + i * 1.4;
+      cone.position.set(behind.x * d, behind.y * d, behind.z * d);
+      group.add(cone);
+      trail.push(cone);
+    }
+    const smoke = [];
+    for (let i = 0; i < 5; i += 1) {
+      const puff = new THREE.Mesh(
+        new THREE.SphereGeometry(0.8 + i * 0.14, 7, 6),
+        new THREE.MeshBasicMaterial({ color: '#4a4048', transparent: true, opacity: 0.6 - i * 0.07 }),
+      );
+      const d = 14 + i * 1.6;
+      puff.position.set(behind.x * d, behind.y * d, behind.z * d);
+      group.add(puff);
+      smoke.push(puff);
     }
     for (let i = 0; i < 5; i += 1) {
       const ember = new THREE.Mesh(
@@ -119,17 +161,12 @@ export class MeteorSystem {
       ember.userData.spin = 1.4 + Math.random();
       group.add(ember);
     }
-    const from = {
-      x: target.x + (opts.fromOffsetX ?? 7),
-      y: target.y + (opts.fromHeight ?? 46),
-      z: target.z + (opts.fromOffsetZ ?? 6),
-    };
     group.position.set(from.x, from.y, from.z);
     game.renderer.scene.add(group);
     const marker = warningMarker(game, target, radius);
     const meteor = {
       id: this.nextId++,
-      group, core, shell, trail, marker, from, target, radius,
+      group, core, shell, trail, smoke, hotSpot, behind, marker, from, target, radius,
       t: opts.delay ? -opts.delay : 0,
       duration: opts.duration ?? 1.9,
       damage: opts.damage ?? 26,
@@ -162,13 +199,25 @@ export class MeteorSystem {
     meteor.core.rotation.set(spin, spin * 0.7, spin * 0.4);
     meteor.shell.rotation.set(-spin * 0.6, spin, 0);
     meteor.shell.scale.setScalar(1 + Math.sin(meteor.t * 18) * 0.08);
-    meteor.trail.forEach((chunk, i) => {
-      chunk.position.set(
-        Math.sin(spin + i * 0.5) * 0.18 * i,
-        1 + i * 0.72,
-        Math.cos(spin * 0.8 + i * 0.4) * 0.14 * i,
+    // The flame streak streams behind the rock along the flight path, with
+    // a slight flicker; the smoke puffs drift wider as they cool.
+    meteor.trail.forEach((cone, i) => {
+      const d = 1.8 + i * 1.4;
+      cone.position.set(
+        meteor.behind.x * d + Math.sin(spin + i * 0.6) * 0.14,
+        meteor.behind.y * d,
+        meteor.behind.z * d + Math.cos(spin * 0.8 + i * 0.5) * 0.14,
       );
-      chunk.scale.setScalar(1 + Math.sin(meteor.t * 12 - i) * 0.14);
+      cone.scale.setScalar(1 + Math.sin(meteor.t * 12 - i) * 0.1);
+    });
+    meteor.smoke.forEach((puff, i) => {
+      const d = 14 + i * 1.6;
+      puff.position.set(
+        meteor.behind.x * d + Math.sin(spin * 0.5 + i) * 0.35,
+        meteor.behind.y * d,
+        meteor.behind.z * d + Math.cos(spin * 0.5 + i) * 0.35,
+      );
+      puff.scale.setScalar(1 + Math.sin(meteor.t * 3 + i) * 0.12);
     });
     for (const ember of g.children) {
       if (!ember.userData.spin) continue;
@@ -268,13 +317,17 @@ export class MeteorSystem {
       if (meteor.done) continue;
       meteor.t += dt;
       if (meteor.t < 0) {
-        meteor.trail.forEach((chunk) => { chunk.visible = false; });
+        meteor.trail.forEach((cone) => { cone.visible = false; });
+        meteor.smoke.forEach((puff) => { puff.visible = false; });
         meteor.core.visible = false;
+        meteor.hotSpot.visible = false;
         meteor.marker.inner.rotation.z += dt * 2;
         continue;
       }
       meteor.core.visible = true;
-      meteor.trail.forEach((chunk) => { chunk.visible = true; });
+      meteor.hotSpot.visible = true;
+      meteor.trail.forEach((cone) => { cone.visible = true; });
+      meteor.smoke.forEach((puff) => { puff.visible = true; });
       this.step(meteor, dt);
       if (meteor.t >= meteor.duration) this.impactTerrain(meteor);
     }
