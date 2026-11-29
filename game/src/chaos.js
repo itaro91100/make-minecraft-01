@@ -218,7 +218,10 @@ export class Chaos {
         data.drop = 0;
         break;
       case 'gravity':
-        game.setGravity(-1);
+        // The full flip, not just the direction flag: reverseGravity lifts
+        // terrain, opens the sky rift, rolls the camera and shakes the view.
+        // setGravity alone left the event's whole spectacle missing.
+        game.gravityFlip.reverseGravity(-1);
         data.drops = 0;
         break;
       case 'tsunami':
@@ -514,7 +517,9 @@ export class Chaos {
     const data = state.data;
     switch (id) {
       case 'gravity':
-        game.setGravity(1);
+        // Settle the flip: put the lifted blocks back, close the rift and
+        // roll the camera home (reverseGravity(1) also restores gravity).
+        game.gravityFlip.reverseGravity(1);
         break;
       case 'tsunami':
       case 'flood':

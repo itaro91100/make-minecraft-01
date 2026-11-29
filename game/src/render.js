@@ -95,6 +95,12 @@ export class Renderer {
     this.sunAngle = 0.6;
     this.cameraBob = 0;
     this.flash = 0;
+    // Gravity Flip roll: reverseGravity() sets gravityRollTarget (PI when
+    // inverted); the camera lerps toward it so the world visibly turns over.
+    // These fields must exist here — the roll is applied in updateCamera —
+    // otherwise the flip's signature visual never reaches the screen.
+    this.gravityRoll = 0;
+    this.gravityRollTarget = 0;
 
     window.addEventListener('resize', () => this.resize());
     this.resize();
@@ -346,9 +352,7 @@ export class Renderer {
     if (this.freeCamera) {
       this.camera.position.set(this.freeCamera.pos.x, this.freeCamera.pos.y, this.freeCamera.pos.z);
       this.camera.lookAt(this.freeCamera.look.x, this.freeCamera.look.y, this.freeCamera.look.z);
-      return;
-    }
-    if (this.cinematic) {
+    } else if (this.cinematic) {
       const t = this.time * 0.12;
       const radius = this.cinematic.radius ?? 16;
       this.camera.position.set(
@@ -357,26 +361,31 @@ export class Renderer {
         this.cinematic.center.z + Math.sin(t) * radius,
       );
       this.camera.lookAt(this.cinematic.center.x, this.cinematic.center.y + 2, this.cinematic.center.z);
-      return;
+    } else {
+      const bob = Math.sin(player.bob) * 0.055;
+      this.cameraBob += (bob - this.cameraBob) * Math.min(1, dt * 12);
+      this.shakeAmount = Math.max(0, this.shakeAmount - dt * 1.6);
+      const shakeX = (Math.random() - 0.5) * this.shakeAmount * 0.5;
+      const shakeY = (Math.random() - 0.5) * this.shakeAmount * 0.5;
+      this.camera.position.set(
+        player.pos.x + shakeX,
+        player.pos.y + 1.6 + this.cameraBob + shakeY,
+        player.pos.z,
+      );
+      this.camera.rotation.set(0, 0, 0);
+      this.camera.rotateY(player.yaw);
+      this.camera.rotateX(player.pitch);
     }
-    const bob = Math.sin(player.bob) * 0.055;
-    this.cameraBob += (bob - this.cameraBob) * Math.min(1, dt * 12);
-    this.shakeAmount = Math.max(0, this.shakeAmount - dt * 1.6);
-    const shakeX = (Math.random() - 0.5) * this.shakeAmount * 0.5;
-    const shakeY = (Math.random() - 0.5) * this.shakeAmount * 0.5;
-    this.camera.position.set(
-      player.pos.x + shakeX,
-      player.pos.y + 1.6 + this.cameraBob + shakeY,
-      player.pos.z,
-    );
-    this.camera.rotation.set(0, 0, 0);
-    this.camera.rotateY(player.yaw);
-    this.camera.rotateX(player.pitch);
+    // Roll the view when gravity is flipped — applied last so it survives
+    // lookAt / the yaw-pitch reset above, in every camera mode.
+    if (this.gravityRoll) this.camera.rotateZ(this.gravityRoll);
   }
 
   /** Advance every animated effect and paint a frame. */
   update(dt, player, opts = {}) {
     this.time += dt;
+    // Ease the camera toward the gravity-roll target (PI while inverted).
+    this.gravityRoll += ((this.gravityRollTarget ?? 0) - this.gravityRoll) * Math.min(1, dt * 3);
     this.tideTarget = opts.tide ?? -Infinity;
     if (this.tide === -Infinity && this.tideTarget === -Infinity) {
       this.water.visible = false;
