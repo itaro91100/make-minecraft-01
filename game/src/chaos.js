@@ -1,9 +1,9 @@
-// The CHAOS DIMENSION engine: twenty live events, each with an announcement, countdown,
-// a real world mechanic, an objective, a reward and a cleanup. Five pairings fuse into
+// The CHAOS DIMENSION engine: twenty-two live events, each with an announcement, countdown,
+// a real world mechanic, an objective, a reward and a cleanup. Six pairings fuse into
 // named combos, and the fusion event runs two mechanics at once.
 
-import { CHAOS_EVENTS, CHAOS_COMBOS, BLOCK } from './config.js';
-import { pick } from './rng.js';
+import { CHAOS_EVENTS, CHAOS_COMBOS, BLOCK, WORLD } from './config.js';
+import { pick, clamp } from './rng.js';
 
 const byId = (id) => CHAOS_EVENTS.find((e) => e.id === id);
 const MOTE = { x: 0, y: 0, z: 0 };
@@ -152,6 +152,12 @@ export class Chaos {
           break;
         case 'fusion':
           if (kind === 'kill' && payload.kind === 'fusion') this.advance(state, 1);
+          break;
+        case 'seedbloom':
+          if (kind === 'bloom') this.advance(state, 1);
+          break;
+        case 'crumbling':
+          if (kind === 'place' && payload.isle) this.advance(state, 1);
           break;
         default:
           break;
@@ -329,6 +335,29 @@ export class Chaos {
           game.entities.spawnMob('fusion', { x: pos.x, y: game.player.pos.y + 1, z: pos.z });
         }
         break;
+      case 'seedbloom': {
+        // Seeds for every hand: the event hands the player three fresh seeds
+        // and plants one demo sprout nearby, so the mechanic is in the world
+        // the moment the warning drops.
+        game.progress.addBlock(BLOCK.SEED, 3);
+        game.hud.toast('Three Seedbloom seeds land in your pack. Plant them (right-click).', 'good');
+        const pos = { x: Math.round(game.player.pos.x + 3), z: Math.round(game.player.pos.z + 2) };
+        pos.y = game.world.surfaceY(pos.x, pos.z) + 1;
+        game.seedbloom.growAt(pos.x, pos.y, pos.z, 1);
+        break;
+      }
+      case 'crumbling': {
+        // A fresh isle hangs in the sky ahead of the player, already
+        // crumbling at its rim — the bridge outward starts from its edge.
+        const p = game.player.pos;
+        const cx = Math.round(clamp(p.x + 10, 10, WORLD.sx - 10));
+        const cz = Math.round(clamp(p.z - 4, 10, WORLD.sz - 10));
+        const cy = Math.round(clamp(p.y + 12, 38, 48));
+        data.isle = game.isles.buildIsle(cx, cy, cz, 6);
+        game.isles.crumbleEdge(data.isle, 4);
+        game.hud.toast('A sky isle surfaces — and it is already falling apart.', 'warn');
+        break;
+      }
       default:
         break;
     }
@@ -543,6 +572,11 @@ export class Chaos {
       case 'quake':
       case 'collapse':
         game.shake(0);
+        break;
+      case 'crumbling':
+        // The isle stops crumbling when the event ends — it stays as terrain,
+        // bridge and all, for the player to keep or abandon.
+        if (data.isle) game.isles.halt(data.isle);
         break;
       default:
         break;

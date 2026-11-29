@@ -32,9 +32,11 @@ objective, timer and reward, and some events fuse into combo storms:
 | Time Freeze / Darkness Night | The clock stalls, or the light goes out entirely. |
 | Block Mutation / Alien Invasion | Familiar blocks become something else; something else becomes hostile. |
 | Treasure Storm / Sky Island Race / Boss Raid / Chaos Fusion | Loot, altitude, a boss, or all of it at once. |
+| Seedbloom | A seed you plant grows — sprout, sapling, crystal tree — into minable blocks. |
+| Crumbling Sky Isles | A floating isle falls away at its rim while you build outward or fall. |
 
 Combo storms — **Starfall Collapse**, **Drowned Horde**, **Night Terror**, **Molten Ruin**,
-**Invasion Gate** — pair two events and double the trouble.
+**Invasion Gate**, **Living Ruin** — pair two events and double the trouble.
 
 ## What you can do
 
@@ -82,7 +84,7 @@ The four images in `screenshots/` are real renders of the game, staged by `?shot
 | Image | Scene | URL |
 | --- | --- | --- |
 | `1-title.jpg` | Cinematic title orbit: dragon, portals, cast, sky plates | `?shot=title&seed=7` |
-| `2-play.jpg` | Meteor Apocalypse at full tilt with the live HUD | `?shot=play&seed=7` |
+| `2-play.jpg` | Meteor Apocalypse at full tilt — falling rocks, dragon, seedbloom and a crumbling isle | `?shot=play&seed=7` |
 | `3-build.jpg` | Skyfall Bridge — a player-built span over the frost line | `?shot=build&seed=7` |
 | `4-boss.jpg` | The Chaos King, an Inferno Dragon and the whole raid | `?shot=boss&seed=7` |
 
@@ -96,6 +98,8 @@ game/
   src/game.js       world, player, effects and the frame
   src/world.js      seeded terrain, regions, caves and sky isles
   src/chaos.js      the chaos clock, events, combos and objectives
+  src/seedbloom.js  seeds you plant that grow into blocks
+  src/crumbling-isles.js  a floating isle that crumbles at its edge while you build outward
   src/entities.js   mobs, bosses, pickups and companions
   src/render.js     three.js renderer, meshes, particles, portals, meteors
   src/mesher.js     block meshing and face culling

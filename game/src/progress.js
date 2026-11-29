@@ -5,6 +5,7 @@ import { START_PACK, RECIPES, MISSIONS, ACHIEVEMENTS, BLOCKS, xpForLevel, SAVE_K
 
 const emptyStats = () => ({
   mined: 0, placed: 0, kills: 0, events: 0, crystals: 0, trials: 0, gold: 0, bosses: 0, deaths: 0,
+  blooms: 0, bridged: 0,
 });
 
 export class Progress {
@@ -86,6 +87,8 @@ export class Progress {
     if (this.biomesSeen.size >= 5) tryUnlock('cartographer');
     if (this.stats.gold >= 10) tryUnlock('goldfinger');
     if (this.stats.bosses >= 3) tryUnlock('boss3');
+    if (this.stats.blooms >= 3) tryUnlock('greenthumb');
+    if (this.stats.bridged >= 10) tryUnlock('skybridge');
     this.dirty = true;
     return unlocked;
   }

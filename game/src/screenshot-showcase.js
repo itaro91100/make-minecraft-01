@@ -19,7 +19,7 @@
 import { stageShot } from './shots.js';
 import { reverseGravity } from './chaos-gravity-flip.js';
 import { spawnTsunami } from './chaos-tsunami.js';
-import { CHAOS_EVENTS } from './config.js';
+import { CHAOS_EVENTS, BLOCK } from './config.js';
 
 /**
  * Point the HUD event panel + the big announce at the variant's own event.
@@ -80,6 +80,16 @@ export const SHOWCASE_SCENES = [
     name: 'play-rift', base: 'play', event: 'rift',
     title: 'Play — Dimension Rift',
     blurb: 'Three rifts tear open across the meteor field, portals glowing violet, teal and green, riftlings pouring through.',
+  },
+  {
+    name: 'play-seedbloom', base: 'play', event: 'seedbloom',
+    title: 'Play — Seedbloom',
+    blurb: 'A seed mid-growth beside a finished crystal tree: the brief\u2019s own twist — seeds you plant that grow into blocks — sprouting in the meteor field while the HUD counts the storm down.',
+  },
+  {
+    name: 'play-crumbling', base: 'play', event: 'crumbling',
+    title: 'Play — Crumbling Sky Isles',
+    blurb: 'A floating isle crumbling at its rim above the meteor field, debris falling, a plank bridge reaching out from its edge — the brief\u2019s own twist: build outward or fall.',
   },
   {
     name: 'boss-lavarain', base: 'boss', event: 'lavarain',
@@ -176,6 +186,51 @@ function applyEventOverlay(game, event) {
       game.entities.spawnMob('riftling', { x: p.x - 4, y: p.y, z: p.z + 5 });
       game.entities.spawnMob('riftling', { x: p.x + 6, y: p.y, z: p.z + 3 });
       setVariantEvent(game, 'rift');
+      break;
+    }
+    case 'seedbloom': {
+      // The brief's own twist, staged in the meteor field: a sprout
+      // mid-growth and a finished crystal tree, both real plots grown by the
+      // SeedbloomSystem in the same call. They sit in the FOREGROUND band
+      // on the OPEN WEST ground (verified live: surfaceY == heights there,
+      // 27–30) — the east side is a 30–60-high spire forest, and a seed
+      // planted on a spire grows into the world ceiling and clips away.
+      // The bloom is the hero, centre-left and five blocks tall; the sprout
+      // and the sapling flank it to the left. The hotbar already carries
+      // seeds (START_PACK), and the panel + banner name the event.
+      game.progress.addBlock(BLOCK.SEED, 3);
+      const bloom = game.seedbloom.growAt(Math.round(p.x - 2), Math.round(p.y), Math.round(p.z + 4), 3);
+      const sprout = game.seedbloom.growAt(Math.round(p.x - 6), Math.round(p.y), Math.round(p.z + 4), 1);
+      const sapling = game.seedbloom.growAt(Math.round(p.x - 8), Math.round(p.y), Math.round(p.z + 6), 2);
+      if (bloom) game.renderer.burst(bloom.x, bloom.y + 3, bloom.z, '#57e6d8', 18, 3, 1.4);
+      if (sprout) game.renderer.burst(sprout.x, sprout.y + 1, sprout.z, '#7dff9e', 12, 2.4, 1.2);
+      setVariantEvent(game, 'seedbloom');
+      break;
+    }
+    case 'crumbling': {
+      // The brief's own twist, staged above the meteor field: a floating
+      // isle hung in the sky ahead of the camera, its rim already crumbled
+      // ragged, debris falling, a plank bridge reaching out from its edge
+      // toward the camera — and a BOT standing on it, so the scale reads.
+      // The isle sits at py+4 (upper-middle of the frame, under the banner),
+      // not py+6: py+6 hung its crown above the lens. It is right of the
+      // dragon (left of frame) and clear of the meteors (centre), so all
+      // three read at once.
+      const isle = game.isles.buildIsle(Math.round(p.x - 1), Math.round(p.y + 4), Math.round(p.z - 4), 6);
+      game.isles.crumbleEdge(isle, 10);
+      // A bridge outward from the isle's near edge, toward the camera.
+      const by = isle.cy;
+      for (let i = 0; i < 8; i += 1) {
+        game.world.setRaw(isle.cx + 4 + i, by, isle.cz + 4 + i, BLOCK.PLANK);
+        if (i % 2 === 0) game.world.setRaw(isle.cx + 4 + i, by + 1, isle.cz + 3 + i, BLOCK.LOG);
+      }
+      game.rebuildArea(isle.cx - 8, isle.cx + 12, isle.cz - 8, isle.cz + 12);
+      game.entities.spawn('companion', { x: isle.cx, y: by + 1.2, z: isle.cz }, {
+        label: 'BOT Pebble', color: '#8fb3ff', hostile: false,
+      });
+      game.renderer.burst(isle.cx, by + 1, isle.cz, '#d7b3ff', 16, 3, 1.6);
+      game.renderer.burst(isle.cx + 5, by - 1, isle.cz + 2, '#c9a36b', 12, 2.6, 1.4);
+      setVariantEvent(game, 'crumbling');
       break;
     }
     case 'lavarain': {

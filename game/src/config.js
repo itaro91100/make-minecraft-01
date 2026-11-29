@@ -1,5 +1,5 @@
 // BLOCKVERSE: Chaos Dimension — every table the dimension runs on.
-// World dimensions, block kinds, ten biomes, twenty chaos events, five combos, six bosses,
+// World dimensions, block kinds, ten biomes, twenty-two chaos events, six combos, six bosses,
 // five trials, five classes, recipes, missions and achievements. Tune the game here.
 
 export const WORLD = { sx: 128, sy: 64, sz: 128, chunk: 16, sea: 22 };
@@ -21,7 +21,7 @@ export const BLOCK = {
   AIR: 0, GRASS: 1, DIRT: 2, STONE: 3, SAND: 4, SANDSTONE: 5, SNOW: 6, ICE: 7,
   LOG: 8, LEAVES: 9, BASALT: 10, CRYSTAL: 11, STARMETAL: 12, GOLD: 13, PLANK: 14,
   BRICK: 15, LAVA: 16, OBSIDIAN: 17, MOSS: 18, GLOWSTONE: 19, EMBER: 20, FROST: 21,
-  CACHE: 22, BEDROCK: 23, WATER: 24, CLOUD: 25, PORTAL: 26,
+  CACHE: 22, BEDROCK: 23, WATER: 24, CLOUD: 25, PORTAL: 26, SEED: 27,
 };
 
 // tiles: [top, side, bottom]. solid blocks the body; glow is painted unlit; fluid is walked
@@ -63,9 +63,13 @@ export const BLOCKS = [
   block('Riftwater', [T.water, T.water, T.water], '#3d7ec9', { solid: false, fluid: true, hard: 99 }),
   block('Cloudstone', [T.cloud, T.cloud, T.cloud], '#f4f6ff', { hard: 0.4 }),
   block('Rift Portal', [T.portal, T.portal, T.portal], '#b46bff', { hard: 2, glow: true }),
+  // A Seedbloom seed: a living packet that roots where it lands and grows
+  // into blocks. It paints with the leaves tile — no atlas change — and the
+  // hotbar swatch reads it by its own bright green colour.
+  block('Seedbloom Seed', [T.leaves, T.leaves, T.leaves], '#7dff9e', { hard: 0.2, glow: true }),
 ];
 
-export const START_PACK = { [BLOCK.PLANK]: 32, [BLOCK.BRICK]: 16, [BLOCK.GLOWSTONE]: 8, [BLOCK.STONE]: 12 };
+export const START_PACK = { [BLOCK.PLANK]: 32, [BLOCK.BRICK]: 16, [BLOCK.GLOWSTONE]: 8, [BLOCK.STONE]: 12, [BLOCK.SEED]: 6 };
 
 export const PLAYER = {
   width: 0.6, height: 1.78, eye: 1.6,
@@ -171,15 +175,24 @@ export const CHAOS_EVENTS = [
   { id: 'fusion', name: 'CHAOS FUSION', color: '#ff8ad4', duration: 50,
     blurb: 'Two disasters fused. The verse is improvising.', objective: 'Banish 12 fused horrors', goal: 12,
     reward: { xp: 280, score: 220, item: [BLOCK.STARMETAL, 3] } },
+  // The brief's own twist examples, as live events: a seed that grows into
+  // blocks, and an island that crumbles at its edge while you build outward.
+  { id: 'seedbloom', name: 'SEEDBLOOM', color: '#7dff9e', duration: 40,
+    blurb: 'Seeds in your pack are waking. Plant them — they grow into blocks.', objective: 'Grow 3 seedblooms', goal: 3,
+    reward: { xp: 160, score: 120, item: [BLOCK.CRYSTAL, 4] } },
+  { id: 'crumbling', name: 'CRUMBLING SKY ISLES', color: '#d7b3ff', duration: 45,
+    blurb: 'The isle is falling away at its edges. Build outward or fall.', objective: 'Bridge 10 blocks outward', goal: 10,
+    reward: { xp: 200, score: 160, item: [BLOCK.CLOUD, 8] } },
 ];
 
-/** Five named combos: when both halves are in play the director announces the fusion. */
+/** Six named combos: when both halves are in play the director announces the fusion. */
 export const CHAOS_COMBOS = [
   { id: 'meteor_gravity', name: 'STARFALL COLLAPSE', pair: ['meteor', 'gravity'], color: '#ffa06a' },
   { id: 'tsunami_zombie', name: 'DROWNED HORDE', pair: ['tsunami', 'zombie'], color: '#6fd6a0' },
   { id: 'darkness_bossraid', name: 'NIGHT TERROR', pair: ['darkness', 'bossraid'], color: '#c084fc' },
   { id: 'lavarain_collapse', name: 'MOLTEN RUIN', pair: ['lavarain', 'collapse'], color: '#ff6a3d' },
   { id: 'rift_alien', name: 'INVASION GATE', pair: ['rift', 'alien'], color: '#9d7bff' },
+  { id: 'seedbloom_crumbling', name: 'LIVING RUIN', pair: ['seedbloom', 'crumbling'], color: '#b8ff9e' },
 ];
 
 /** Six bosses, including THE CHAOS KING, the final one. */
@@ -195,7 +208,7 @@ export const BOSSES = [
   { id: 'shadow', name: 'SHADOW BEAST', title: 'What the Dark Dreams', hp: 560, color: '#7b5cff',
     style: 'beast', scale: 1.7, bounty: 650, attack: 'shadow', note: 'It spawns from your own shadow.' },
   { id: 'king', name: 'THE CHAOS KING', title: 'Final Boss of the Dimension', hp: 1200, color: '#ff4dd2',
-    style: 'king', scale: 2.4, bounty: 1500, attack: 'chaos', note: 'Three phases. All twenty storms.' },
+    style: 'king', scale: 2.4, bounty: 1500, attack: 'chaos', note: 'Three phases. All twenty-two storms.' },
 ];
 
 /** Five trials, each a self-contained run inside the verse. */
@@ -248,6 +261,8 @@ export const MISSIONS = [
   { id: 'chaos1', text: 'Survive a chaos event', goal: 1, stat: 'events', xp: 90 },
   { id: 'trial1', text: 'Finish any trial', goal: 1, stat: 'trials', xp: 70 },
   { id: 'crystal5', text: 'Collect 5 lumen crystals', goal: 5, stat: 'crystals', xp: 60 },
+  { id: 'bloom3', text: 'Grow 3 seedblooms', goal: 3, stat: 'blooms', xp: 80 },
+  { id: 'bridge10', text: 'Bridge 10 blocks on a crumbling isle', goal: 10, stat: 'bridged', xp: 80 },
 ];
 
 export const ACHIEVEMENTS = [
@@ -261,6 +276,8 @@ export const ACHIEVEMENTS = [
   { id: 'cartographer', name: 'Cartographer', desc: 'Visit five biomes' },
   { id: 'goldfinger', name: 'Goldfinger', desc: 'Collect 10 gold blocks' },
   { id: 'boss3', name: 'Dimension Breaker', desc: 'Defeat three bosses' },
+  { id: 'greenthumb', name: 'Green Thumb', desc: 'Grow 3 seedblooms' },
+  { id: 'skybridge', name: 'Skybridge', desc: 'Bridge 10 blocks on a crumbling isle' },
 ];
 
 export const BOT_NAMES = ['BOT Pebble', 'BOT Knot', 'BOT Sprig', 'BOT Cinder'];

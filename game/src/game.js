@@ -20,6 +20,8 @@ import { MiningSystem, mineVoxelBlock } from './voxel-mining.js';
 import { BuildingSystem, placeVoxelBlock } from './block-building.js';
 import { CraftingSystem } from './crafting-system.js';
 import { spawnChaosKing } from './boss-chaos-king.js';
+import { SeedbloomSystem } from './seedbloom.js';
+import { CrumblingIsles } from './crumbling-isles.js';
 import { pick, clamp } from './rng.js';
 
 const { sx: SX, sy: SY, sz: SZ, chunk: CHUNK } = WORLD;
@@ -49,6 +51,8 @@ export class Game {
     this.mining = new MiningSystem(this);
     this.building = new BuildingSystem(this);
     this.crafting = new CraftingSystem(this.progress);
+    this.seedbloom = new SeedbloomSystem(this);
+    this.isles = new CrumblingIsles(this);
     this.gravityRestoreAt = 0;
     this.chaos = new Chaos(this);
     this.trials = new Trials(this);
@@ -121,6 +125,8 @@ export class Game {
     this.meteors.clear();
     this.gravityFlip.settle();
     this.tsunami.clear();
+    this.seedbloom.clear();
+    this.isles.clear();
     this.mining.cancel();
     this.crafting = new CraftingSystem(this.progress);
     this.gravityRestoreAt = 0;
@@ -291,6 +297,8 @@ export class Game {
     this.meteors.update(dt);
     this.gravityFlip.update(dt);
     this.tsunami.update(dt);
+    this.seedbloom.update(dt);
+    this.isles.update(dt);
     if (this.gravityRestoreAt && this.elapsed >= this.gravityRestoreAt) {
       this.gravityRestoreAt = 0;
       this.gravityFlip.reverseGravity(1);
@@ -390,8 +398,24 @@ export class Game {
     if (!id) return;
     const hit = this.player.raycast(this.world);
     const spot = this.player.placeSpot(this.world, hit);
+    if (id === BLOCK.SEED) {
+      // A seed roots instead of stacking: plant it, and the growth system
+      // takes over from there (sprout, sapling, crystal tree).
+      this.seedbloom.plant(spot);
+      return;
+    }
     const built = placeVoxelBlock(this, spot, id);
-    if (!built.ok) this.hud.toast(built.reason, 'warn');
+    if (!built.ok) {
+      this.hud.toast(built.reason, 'warn');
+      return;
+    }
+    // Bridging on a crumbling isle: a block placed on or beside an isle
+    // counts toward the CRUMBLING SKY ISLES objective and the mission.
+    if (spot && this.isles.nearIsle(spot.x, spot.y, spot.z)) {
+      this.progress.tick('bridged', 1);
+      this.chaos.notify('place', { id, x: spot.x, y: spot.y, z: spot.z, isle: true });
+      this.checkAchievements();
+    }
   }
 
   /** Swing at a nearby hostile. */
