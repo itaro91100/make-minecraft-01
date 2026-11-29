@@ -19,6 +19,25 @@
 import { stageShot } from './shots.js';
 import { reverseGravity } from './chaos-gravity-flip.js';
 import { spawnTsunami } from './chaos-tsunami.js';
+import { CHAOS_EVENTS } from './config.js';
+
+/**
+ * Point the HUD event panel + the big announce at the variant's own event.
+ * Swaps the active event state's def (no mechanic re-dispatch — the overlay
+ * already staged the real mechanic) so the panel and the banner match the
+ * shot instead of keeping the base scene's event.
+ */
+function setVariantEvent(game, id) {
+  const def = CHAOS_EVENTS.find((e) => e.id === id);
+  if (!def) return;
+  const state = game.chaos.current();
+  if (state) {
+    state.def = def;
+    state.timer = Math.max(12, def.duration - 6);
+    state.progress = Math.min(2, def.goal ?? 2);
+  }
+  game.hud.announce(def.name, def.blurb, def.color);
+}
 
 /** The ten scenes the capture pipeline shoots: four canonical + six event variants. */
 export const SHOWCASE_SCENES = [
@@ -99,6 +118,7 @@ function applyEventOverlay(game, event) {
       reverseGravity(game, -1);
       game.renderer.gravityRoll = Math.PI;
       for (let i = 0; i < 3; i += 1) game.gravityFlip.update(1.0);
+      setVariantEvent(game, 'gravity');
       break;
     }
     case 'tsunami': {
@@ -109,20 +129,38 @@ function applyEventOverlay(game, event) {
       // view (the default +z would put it behind the camera, invisible).
       spawnTsunami(game, { height: 12, width: 56, direction: { x: 0.7, z: 0.7 } });
       game.tsunami.seek(28);
+      // The wave wall is built at y=0 but the camp sits near y30, so without
+      // this the wall is buried underground. Raise it to the terrain surface
+      // so the wall towers over the camp.
+      const wave = game.tsunami.wave;
+      if (wave) {
+        const wx = wave.origin.x + wave.direction.x * wave.travel;
+        const wz = wave.origin.z + wave.direction.z * wave.travel;
+        const sy = game.world.surfaceY(Math.round(wx), Math.round(wz));
+        wave.group.position.y = sy - 1;
+      }
+      setVariantEvent(game, 'tsunami');
       break;
     }
     case 'dragon': {
-      // Two Chaos Dragons in the free camera's view. The play scene's own
-      // dragon sits 16 blocks up — above the frame — so stage these lower
-      // and bigger, where the lens actually looks.
-      game.entities.spawn('dragon', { x: p.x - 6, y: p.y + 8, z: p.z - 6 }, {
-        hp: 320, color: '#ff5a6a', scale: 2.2, flying: true, hostile: false, label: 'CHAOS DRAGON',
+      // Two Chaos Dragons in the free camera's view, centred in the lens.
+      // The play scene's own dragon sits 16 blocks up — above the frame —
+      // so stage these lower, bigger and on the camera's look line, where
+      // the lens actually looks, instead of at the frame's top edge.
+      // (Fix 2: the first re-stage still parked them on the meteor orb and
+      // under the banner, so the pink one hid behind the orb. Now they sit
+      // left and right of the look target — computed from the camera's
+      // right vector (0.66, 0, -0.75) — at the look target's height, clear
+      // of the meteor and the banner.)
+      game.entities.spawn('dragon', { x: p.x - 5, y: p.y + 3.5, z: p.z + 2 }, {
+        hp: 320, color: '#ff5a6a', scale: 1.9, flying: true, hostile: false, label: 'CHAOS DRAGON',
       });
-      game.entities.spawn('dragon', { x: p.x + 2, y: p.y + 10, z: p.z - 10 }, {
-        hp: 320, color: '#ff8a3d', scale: 1.8, flying: true, hostile: false, label: 'CHAOS DRAGON',
+      game.entities.spawn('dragon', { x: p.x + 1, y: p.y + 4.5, z: p.z - 4 }, {
+        hp: 320, color: '#ff8a3d', scale: 1.7, flying: true, hostile: false, label: 'CHAOS DRAGON',
       });
       game.entities.spawnMob('riftling', { x: p.x - 6, y: p.y, z: p.z + 4 });
       game.entities.spawnMob('riftling', { x: p.x + 5, y: p.y, z: p.z - 6 });
+      setVariantEvent(game, 'dragon');
       break;
     }
     case 'rift': {
@@ -137,6 +175,7 @@ function applyEventOverlay(game, event) {
       }
       game.entities.spawnMob('riftling', { x: p.x - 4, y: p.y, z: p.z + 5 });
       game.entities.spawnMob('riftling', { x: p.x + 6, y: p.y, z: p.z + 3 });
+      setVariantEvent(game, 'rift');
       break;
     }
     case 'lavarain': {
@@ -158,6 +197,7 @@ function applyEventOverlay(game, event) {
       }
       game.renderer.burst(c.x, c.y + 2, c.z, '#ff5a1f', 26, 5, 2);
       game.chaos.start('lavarain', true);
+      setVariantEvent(game, 'lavarain');
       break;
     }
     case 'darkness': {
@@ -171,6 +211,7 @@ function applyEventOverlay(game, event) {
           z: p.z + Math.sin(angle) * 7,
         });
       }
+      setVariantEvent(game, 'darkness');
       break;
     }
     default:

@@ -4,6 +4,7 @@
 
 import { BLOCK, BOSSES } from './config.js';
 import { Progress } from './progress.js';
+import { spawnMeteor } from './chaos-meteor.js';
 
 const SCENES = ['title', 'play', 'build', 'boss'];
 
@@ -169,6 +170,15 @@ export function stageShot(game, name) {
     game.progress.stats.events = 6;
     game.progress.bossesBeaten = ['inferno', 'golem'];
     stageEvent(game, 'meteor', 2);
+    // Real falling meteors frozen mid-flight, fire trails in frame — the
+    // MeteorSystem's own seek(), so the rocks are the real event, not a
+    // backdrop. Two rocks at different heights so both read in the lens.
+    const mA = spawnMeteor(game, { target: { x: px - 2, z: pz - 1 }, fromHeight: 24, duration: 2.0 });
+    const mB = spawnMeteor(game, { target: { x: px + 6, z: pz + 4 }, fromHeight: 26, duration: 2.2, color: '#ffd166' });
+    if (game.meteors) {
+      game.meteors.seek(mA, 0.82);
+      game.meteors.seek(mB, 0.9);
+    }
     game.renderer.freeCamera = {
       pos: { x: px + 7, y: py + 5.4, z: pz + 7 },
       look: { x: px - 2, y: py + 2.4, z: pz - 1 },
@@ -248,16 +258,24 @@ export function stageShot(game, name) {
     game.progress.xp = 410;
     game.progress.bossesBeaten = ['inferno', 'void', 'golem', 'serpent', 'shadow'];
     crater(game, cx, cz);
-    for (let i = 0; i < 3; i += 1) {
-      for (let j = 0; j < 2; j += 1) game.world.setRaw(cx - 5 + i * 5, 29 + j * 5, cz - 7, BLOCK.OBSIDIAN);
+    // Obsidian pillars flank the king (left/right) so they frame him instead
+    // of sitting behind him and blending into his dark body.
+    for (const side of [-1, 1]) {
+      for (let j = 0; j < 2; j += 1) game.world.setRaw(cx + side * 11, 29 + j * 5, cz - 2, BLOCK.OBSIDIAN);
     }
+    // A magenta beacon behind the king rims his horns and wings in light so
+    // the dark body reads against the night instead of vanishing into it.
+    game.renderer.beacon({ x: cx, y: 34, z: cz - 6 }, '#ff4dd2');
     game.world.setRaw(cx, 30, cz - 8, BLOCK.PORTAL);
     game.world.setRaw(cx + 2, 31, cz - 8, BLOCK.PORTAL);
     game.rebuildArea(cx - 10, cx + 10, cz - 10, cz + 10);
     const king = game.entities.spawnBoss('king', { x: cx, y: 31, z: cz - 2 });
     king.hp = king.maxHp * 0.62;
     game.boss = king;
-    game.entities.spawnBoss('inferno', { x: cx + 9, y: 33, z: cz + 4 });
+    // Inferno Dragon beside the king, in the lens: it was at cx+9, which is
+    // ~10 blocks right of the look line — off-frame, only its label showed.
+    // Now it sits ~5 blocks right of the king, at his height, in frame.
+    game.entities.spawnBoss('inferno', { x: cx + 6, y: 34, z: cz + 1 });
     for (let i = 0; i < 6; i += 1) {
       const angle = (i / 6) * Math.PI * 2;
       game.entities.spawnMob(i % 2 ? 'riftling' : 'shade', {
@@ -281,9 +299,12 @@ export function stageShot(game, name) {
     for (let i = 0; i < 3; i += 1) {
       crater(game, cx - 13 + i * 13, cz + 10);
     }
+    // Camera close and level with the king's chest/head (his head is near
+    // y42, his chest near y38) so the monster — horns, crown, glowing eyes,
+    // wings — fills the frame instead of being a dark speck at his feet.
     game.renderer.freeCamera = {
-      pos: { x: cx - 7, y: 36, z: cz + 12 },
-      look: { x: cx + 1, y: 31.5, z: cz - 1 },
+      pos: { x: cx - 5, y: 35, z: cz + 9 },
+      look: { x: cx, y: 36.5, z: cz - 2 },
     };
     game.hud.announce('THE CHAOS KING', 'Final boss of the dimension — all twenty storms in one crown.', '#ff4dd2');
     game.hud.toast('Boss raid: THE CHAOS KING and an Inferno Dragon', 'chaos');
