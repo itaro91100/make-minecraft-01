@@ -1,6 +1,35 @@
-[
-  { "name": "1-title.jpg", "query": "?shot=title&seed=7" },
-  { "name": "2-play.jpg", "query": "?shot=play&seed=7" },
-  { "name": "3-build.jpg", "query": "?shot=build&seed=7" },
-  { "name": "4-boss.jpg", "query": "?shot=boss&seed=7" }
-]
+{
+  "game": "BLOCKVERSE: Chaos Dimension",
+  "seed": 7,
+  "viewport": { "width": 1280, "height": 720 },
+  "scenes": [
+    {
+      "name": "1-title.jpg",
+      "scene": "title",
+      "query": "?shot=title&seed=7",
+      "title": "Title — the Chaos Dimension waits",
+      "blurb": "Cinematic orbit over the camp: the Chaos Dragon overhead, portals, BOT cast ring, floating sky plates, crystal sprinkles and the full title card with the chaos forecast."
+    },
+    {
+      "name": "2-play.jpg",
+      "scene": "play",
+      "query": "?shot=play&seed=7",
+      "title": "Play — Meteor Apocalypse",
+      "blurb": "Mid-event free camera over two fresh star-metal craters: falling meteors, rifts, riftlings, an alien, the dragon and a full live HUD."
+    },
+    {
+      "name": "3-build.jpg",
+      "scene": "build",
+      "query": "?shot=build&seed=7",
+      "title": "Build — Skyfall Bridge",
+      "blurb": "A player-built plank span with brick rails, lantern posts, two waterfalls, three portals, two floating islands and companions at dawn."
+    },
+    {
+      "name": "4-boss.jpg",
+      "scene": "boss",
+      "query": "?shot=boss&seed=7",
+      "title": "Boss — The Chaos King",
+      "blurb": "The three-phase final boss at 62% health, an Inferno Dragon beside him, a ring of shades and riftlings, portals, meteors and the boss bar."
+    }
+  ]
+}
