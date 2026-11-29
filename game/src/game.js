@@ -13,6 +13,13 @@ import { Trials } from './minigames.js';
 import { Hud } from './hud.js';
 import { Input } from './input.js';
 import { Audio } from './audio.js';
+import { MeteorSystem } from './chaos-meteor.js';
+import { GravityFlip } from './chaos-gravity-flip.js';
+import { TsunamiSystem } from './chaos-tsunami.js';
+import { MiningSystem, mineVoxelBlock } from './voxel-mining.js';
+import { BuildingSystem, placeVoxelBlock } from './block-building.js';
+import { CraftingSystem } from './crafting-system.js';
+import { spawnChaosKing } from './boss-chaos-king.js';
 import { pick, clamp } from './rng.js';
 
 const { sx: SX, sy: SY, sz: SZ, chunk: CHUNK } = WORLD;
@@ -35,6 +42,14 @@ export class Game {
     this.renderer = new Renderer(canvas, this.world);
     this.renderer.buildWorld();
     this.entities = new Entities(THREE, this.world, this.renderer.scene);
+    this.entities.game = this;
+    this.meteors = new MeteorSystem(this);
+    this.gravityFlip = new GravityFlip(this);
+    this.tsunami = new TsunamiSystem(this);
+    this.mining = new MiningSystem(this);
+    this.building = new BuildingSystem(this);
+    this.crafting = new CraftingSystem(this.progress);
+    this.gravityRestoreAt = 0;
     this.chaos = new Chaos(this);
     this.trials = new Trials(this);
     this.craters = new Set();
@@ -103,6 +118,12 @@ export class Game {
     this.entities.world = this.world;
     this.pickups = [];
     this.portals = [];
+    this.meteors.clear();
+    this.gravityFlip.settle();
+    this.tsunami.clear();
+    this.mining.cancel();
+    this.crafting = new CraftingSystem(this.progress);
+    this.gravityRestoreAt = 0;
     this.chaos.reset();
     this.trials.abort();
     this.day = 1;
@@ -267,6 +288,13 @@ export class Game {
     if (!this.frozen) this.entities.update(dt, this.player, this);
     this.handleInput(dt);
     this.updatePickups(dt);
+    this.meteors.update(dt);
+    this.gravityFlip.update(dt);
+    this.tsunami.update(dt);
+    if (this.gravityRestoreAt && this.elapsed >= this.gravityRestoreAt) {
+      this.gravityRestoreAt = 0;
+      this.gravityFlip.reverseGravity(1);
+    }
     this.updateBoss();
     this.chaos.update(dt);
     this.abilityCooldown = Math.max(0, this.abilityCooldown - dt);
@@ -298,24 +326,11 @@ export class Game {
 
     if (input.mouseDown(0)) {
       const hit = this.player.raycast(this.world);
-      if (hit && !this.player.collidesAtBlock?.(hit)) {
-        if (!this.mineTarget || hit.x !== this.mineTarget.x || hit.y !== this.mineTarget.y || hit.z !== this.mineTarget.z) {
-          this.mineTarget = hit;
-          this.mineProgress = 0;
-        }
-        const def = BLOCKS[hit.id];
-        this.mineProgress += dt / Math.max(0.15, def.hard);
-        if (Math.random() < dt * 8) this.renderer.burst(hit.x + 0.5, hit.y + 0.6, hit.z + 0.5, def.color, 1, 1.2, 0.4);
-        if (this.mineProgress >= 1) {
-          this.breakBlock(hit);
-          this.mineTarget = null;
-          this.mineProgress = 0;
-        }
-      } else {
-        this.mineTarget = null;
-        this.mineProgress = 0;
-      }
+      const mined = mineVoxelBlock(this, hit, dt);
+      this.mineTarget = mined.mining ? this.mining.target : null;
+      this.mineProgress = mined.progress;
     } else {
+      this.mining.cancel();
       this.mineTarget = null;
       this.mineProgress = 0;
     }
@@ -373,22 +388,10 @@ export class Game {
   placeBlock() {
     const id = this.progress.selectedBlock();
     if (!id) return;
-    if (this.progress.count(id) <= 0) {
-      this.hud.toast('Out of that block. Mine more.', 'warn');
-      return;
-    }
     const hit = this.player.raycast(this.world);
     const spot = this.player.placeSpot(this.world, hit);
-    if (!spot) return;
-    const near = Math.hypot(spot.x + 0.5 - this.player.pos.x, spot.z + 0.5 - this.player.pos.z);
-    if (near < 0.55 && spot.y < this.player.pos.y + PLAYER.height + 0.2) return;
-    this.world.set(spot.x, spot.y, spot.z, id);
-    this.renderer.rebuildAt(spot.x, spot.z);
-    this.progress.takeBlock(id, 1);
-    this.progress.tick('placed', 1);
-    this.progress.addScore(3);
-    this.audio.sfx('place');
-    this.chaos.notify('place', { id });
+    const built = placeVoxelBlock(this, spot, id);
+    if (!built.ok) this.hud.toast(built.reason, 'warn');
   }
 
   /** Swing at a nearby hostile. */
@@ -491,6 +494,7 @@ export class Game {
 
   /** Spawn a boss from the entity table (used by the boss-raid event too). */
   spawnBoss(id, pos) {
+    if (id === 'king') return spawnChaosKing(this, pos);
     return this.entities.spawnBoss(id, pos);
   }
 
@@ -592,7 +596,7 @@ export class Game {
       y: this.world.surfaceY(this.campCenter.x + 6, this.campCenter.z - 4) + 2,
       z: this.campCenter.z - 4,
     };
-    const boss = this.entities.spawnBoss(bossDef.id, pos);
+    const boss = this.spawnBoss(bossDef.id, pos);
     this.boss = boss;
     this.audio.sfx('boss');
     this.audio.setMood('boss');
@@ -679,14 +683,14 @@ export class Game {
   }
 
   craft(id) {
-    const recipe = this.progress.recipes().find((r) => r.id === id);
-    if (!recipe) return;
-    if (this.progress.craft(recipe)) {
+    const result = this.crafting.craft(id, 1);
+    if (result.ok) {
       this.audio.sfx('pickup');
-      this.hud.toast(`Crafted ${recipe.name}.`, 'good');
+      this.hud.toast(`Crafted ${result.recipe.name}.`, 'good');
     } else {
-      this.hud.toast('Missing ingredients.', 'warn');
+      this.hud.toast(result.missing?.length ? `Missing ${result.missing.join(', ')}.` : result.reason, 'warn');
     }
+    return result;
   }
 
   setClass(id) {
@@ -733,39 +737,8 @@ export class Game {
   }
 
   /** A meteor falls near the player, leaves a crater and star-metal. */
-  spawnMeteor() {
-    const p = this.player.pos;
-    const target = {
-      x: Math.round(clamp(p.x + (Math.random() - 0.5) * 22, 4, SX - 4)),
-      z: Math.round(clamp(p.z + (Math.random() - 0.5) * 22, 4, SZ - 4)),
-    };
-    target.y = this.world.surfaceY(target.x, target.z);
-    const from = { x: target.x + 6, y: target.y + 38, z: target.z + 5 };
-    this.renderer.meteor(from, { x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 }, '#ff7a3d', 0.7);
-    this.audio.sfx('meteor');
-    for (let dx = -2; dx <= 2; dx += 1) {
-      for (let dz = -2; dz <= 2; dz += 1) {
-        for (let dy = -1; dy <= 1; dy += 1) {
-          if (dx * dx + dz * dz + dy * dy > 6) continue;
-          const x = target.x + dx;
-          const y = target.y + dy;
-          const z = target.z + dz;
-          this.world.setRaw(x, y, z, BLOCK.AIR);
-        }
-      }
-    }
-    for (let i = 0; i < 3; i += 1) {
-      const x = target.x + Math.round((Math.random() - 0.5) * 4);
-      const z = target.z + Math.round((Math.random() - 0.5) * 4);
-      const y = this.world.surfaceY(x, z);
-      this.world.setRaw(x, y + 1, z, BLOCK.STARMETAL);
-      this.craters.add(`${x},${y + 1},${z}`);
-    }
-    this.world.setRaw(target.x, target.y, target.z, BLOCK.OBSIDIAN);
-    this.rebuildAround(target.x, target.z);
-    this.renderer.burst(target.x, target.y + 1, target.z, '#ff7a3d', 26, 6, 1.1);
-    this.shake(0.5);
-    if (Math.hypot(target.x - p.x, target.z - p.z) < 4) this.hurtPlayer(18, 'a meteor');
+  spawnMeteor(opts = {}) {
+    return this.meteors.spawnMeteor(opts);
   }
 
   spawnLavaDrop() {
