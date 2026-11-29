@@ -1,387 +1,296 @@
-// The three trials: Parkour World (a floating course against the clock), Block Battle Arena (three
-// waves in a sealed pit) and Treasure Race (eight shards against two BOT rivals). Each builds its own
-// small voxel world, plays by its own rules, scores the run and pays XP through the game.
-import { THREE } from './three.js';
-import { BLOCK, BOT_NAMES, TRIALS, WORLD_SIZE } from './config.js';
-import { raycastVoxels } from './world.js';
+// Five TRIALS: self-contained runs staged on a sky platform so they never disturb
+// the world you were building. Each has its own win and lose condition.
 
-const { x: SX, y: SY, z: SZ } = WORLD_SIZE;
+import { TRIALS, BLOCK } from './config.js';
 
-/** A trial's own block volume: the same interface the player and renderer need. */
-class TrialWorld {
-  constructor(kind) {
-    this.kind = kind;
-    this.seed = 1;
-    this.data = new Uint8Array(SX * SY * SZ);
-    this.heights = new Uint8Array(SX * SZ);
-    this.dirty = new Set();
-    this.changes = new Map();
-    this.lavaLevel = 0;
-    this.spawn = { x: 64, y: 24, z: 64 };
-    this.marks = [];
-    this.build();
-  }
-
-  index(x, y, z) {
-    return x + z * SX + y * SX * SZ;
-  }
-
-  get(x, y, z) {
-    if (x < 0 || x >= SX || z < 0 || z >= SZ) return BLOCK.BEDROCK;
-    if (y < 0) return BLOCK.BEDROCK;
-    if (y >= SY) return BLOCK.AIR;
-    return this.data[this.index(x, y, z)];
-  }
-
-  set(x, y, z, id) {
-    if (x < 0 || x >= SX || y < 0 || y >= SY || z < 0 || z >= SZ) return;
-    this.data[this.index(x, y, z)] = id;
-    this.dirty.add(`${Math.floor(x / 16)},${Math.floor(z / 16)}`);
-  }
-
-  block(x, y, z, id) {
-    this.set(x, y, z, id);
-  }
-
-  isSolid(x, y, z) {
-    const id = this.get(x, y, z);
-    return id !== BLOCK.AIR && id !== BLOCK.LAVA;
-  }
-
-  isFluid() {
-    return false;
-  }
-
-  columnTop(x, z) {
-    for (let y = SY - 1; y >= 0; y -= 1) if (this.get(x, y, z) !== BLOCK.AIR) return y;
-    return 0;
-  }
-
-  heightAt(x, z) {
-    return this.columnTop(x, z);
-  }
-
-  regionAt() {
-    return this.kind === 'parkour' ? 'sky' : this.kind === 'arena' ? 'hollow' : 'forest';
-  }
-
-  raycast(origin, direction, maxDist = 6) {
-    return raycastVoxels(this, origin, direction, maxDist);
-  }
-
-  build() {
-    if (this.kind === 'parkour') this.buildParkour();
-    else if (this.kind === 'arena') this.buildArena();
-    else this.buildRace();
-  }
-
-  buildParkour() {
-    let last = { x: 22, y: 22, z: 64 };
-    for (let i = 0; i <= 14; i += 1) {
-      const x = 22 + i * 6;
-      const z = 64 + Math.round(Math.sin(i * 0.8) * 10);
-      const y = 22 + Math.round(i * 1.7);
-      const kind = i % 3 === 2 ? BLOCK.PLANK : BLOCK.BRICK;
-      for (let dx = -2; dx <= 2; dx += 1) {
-        for (let dz = -2; dz <= 2; dz += 1) {
-          this.block(x + dx, y, z + dz, kind);
-          if (Math.abs(dx) === 2 && Math.abs(dz) === 2) this.block(x + dx, y - 1, z + dz, BLOCK.CRYSTAL);
-        }
-      }
-      if (i % 4 === 1) this.block(x, y + 1, z, BLOCK.GLOWSTONE);
-      last = { x, y, z };
-    }
-    const gx = 110;
-    const gy = 46;
-    for (let dx = -4; dx <= 4; dx += 1) {
-      for (let dz = -4; dz <= 4; dz += 1) this.block(gx + dx, gy, 64 + dz, BLOCK.GOLD);
-    }
-    this.block(gx, gy + 1, 64, BLOCK.STARMETAL);
-    this.block(gx, gy + 2, 64, BLOCK.GLOWSTONE);
-    this.block(gx, gy + 3, 64, BLOCK.GLOWSTONE);
-    void last;
-  }
-
-  buildArena() {
-    for (let x = 44; x <= 84; x += 1) {
-      for (let z = 44; z <= 84; z += 1) {
-        this.block(x, 20, z, (x + z) % 7 === 0 ? BLOCK.MOSS : BLOCK.BRICK);
-        this.block(x, 19, z, BLOCK.STONE);
-        this.block(x, 18, z, BLOCK.STONE);
-        if (x === 44 || x === 84 || z === 44 || z === 84) {
-          for (let y = 21; y <= 27; y += 1) this.block(x, y, z, y === 27 ? BLOCK.GOLD : BLOCK.OBSIDIAN);
-        }
-      }
-    }
-    for (const [px, pz] of [[54, 54], [74, 54], [54, 74], [74, 74]]) {
-      for (let y = 21; y <= 25; y += 1) this.block(px, y, pz, y === 25 ? BLOCK.CRYSTAL : BLOCK.OBSIDIAN);
-    }
-    this.block(64, 21, 44 + 4, BLOCK.GLOWSTONE);
-  }
-
-  buildRace() {
-    for (let x = 42; x <= 86; x += 1) {
-      for (let z = 42; z <= 86; z += 1) {
-        this.block(x, 20, z, (x * 7 + z * 3) % 11 === 0 ? BLOCK.MOSS : BLOCK.GRASS);
-        this.block(x, 19, z, BLOCK.DIRT);
-        this.block(x, 18, z, BLOCK.STONE);
-        if (x === 42 || x === 86 || z === 42 || z === 86) {
-          this.block(x, 21, z, BLOCK.STONE);
-          this.block(x, 22, z, BLOCK.STONE);
-        }
-      }
-    }
-  }
-
-  serialize() {
-    return { seed: this.seed, lavaLevel: 0, changes: [] };
-  }
-
-  applySave() {}
-}
+const ARENA = { x0: 92, x1: 120, z0: 14, z1: 42, y: 44 };
 
 export class Trials {
   constructor(game) {
     this.game = game;
-    this.active = null;
+    this.def = null;
+    this.timer = 0;
+    this.progress = 0;
+    this.goal = 1;
+    this.done = false;
+    this.state = {};
+    this.returnPos = null;
   }
 
-  available() {
-    return TRIALS;
+  get active() {
+    return Boolean(this.def);
   }
 
+  /** Build the chosen trial and teleport the player into it. */
   start(id) {
     const def = TRIALS.find((t) => t.id === id);
-    if (!def) return;
-    const world = new TrialWorld(id);
-    const trial = {
-      id, def, world, time: 0, score: 0, lives: 3,
-      state: 'run', wave: 0, waveTimer: 0,
-      shards: [], bots: [], markers: [], shardScore: 0,
-      checkpoint: world.spawn, info: '', done: false,
+    if (!def) return false;
+    const game = this.game;
+    if (this.def) this.cleanup();
+    this.def = def;
+    this.timer = def.time;
+    this.progress = 0;
+    this.goal = 1;
+    this.done = false;
+    this.state = { lives: 3, bot: 0, marks: [], beacons: [], kills: 0, built: [] };
+    this.returnPos = { ...game.player.pos };
+    game.mode = 'trial';
+    game.entities.clear();
+    game.setTide(-Infinity);
+    game.setDarkness(0);
+    game.setGravity(1);
+    const spawn = this.buildArena(def);
+    game.player.spawnAt(spawn.x, spawn.y, spawn.z, Math.PI * 0.5);
+    game.player.health = 100;
+    game.player.gravityDir = 1;
+    game.announceTrial(def);
+    game.hud.toast(`${def.name} — ${def.blurb}`, 'trial');
+    game.audio.sfx('portal');
+    return true;
+  }
+
+  /** A clean box of sky; each trial decorates it and returns its spawn point. */
+  buildArena(def) {
+    const game = this.game;
+    const w = game.world;
+    const { x0, x1, z0, z1, y } = ARENA;
+    const floor = (ax0, ax1, az0, az1, id = BLOCK.PLANK) => {
+      for (let x = ax0; x <= ax1; x += 1) {
+        for (let z = az0; z <= az1; z += 1) w.setRaw(x, y, z, (x + z) % 4 === 0 ? BLOCK.BRICK : id);
+      }
     };
-    if (id === 'parkour') {
-      trial.timer = 115;
-      trial.spawn = { x: 20.5, y: 26, z: 64.5 };
-      trial.checkpoint = trial.spawn;
-      trial.info = 'Reach the gold beacon — fall and you restart at the last island.';
-    } else if (id === 'arena') {
-      trial.timer = 170;
-      trial.spawn = { x: 64.5, y: 21, z: 52.5 };
-      trial.info = 'Three waves. Banish them all.';
-      trial.waves = [
-        ['riftling', 'riftling', 'riftling', 'riftling', 'riftling'],
-        ['riftling', 'riftling', 'sandstalker', 'sandstalker', 'riftling'],
-        ['brute', 'riftling', 'riftling', 'riftling', 'riftling'],
+    for (let x = x0 - 2; x <= x1 + 2; x += 1) {
+      for (let z = z0 - 2; z <= z1 + 2; z += 1) {
+        for (let yy = y - 8; yy <= y + 18; yy += 1) w.setRaw(x, yy, z, BLOCK.AIR);
+      }
+    }
+    let spawn = { x: x0 + 4.5, y: y + 1.2, z: z0 + 14.5 };
+
+    if (def.id === 'parkour') {
+      floor(x0 + 3, x0 + 6, z0 + 13, z0 + 16);
+      const platforms = [
+        [x0 + 4, y + 1, z0 + 12], [x0 + 8, y + 3, z0 + 8], [x0 + 12, y + 5, z0 + 12],
+        [x0 + 16, y + 7, z0 + 6], [x0 + 20, y + 9, z0 + 10], [x0 + 23, y + 11, z0 + 16],
       ];
-    } else {
-      trial.timer = 120;
-      trial.spawn = { x: 64.5, y: 21, z: 64.5 };
-      trial.info = 'Collect 8 chaos shards before the BOTs do.';
-    }
-    trial.world.spawn = trial.spawn;
-    this.active = trial;
-    // The trial world swap clears every entity, so the scene is filled only after the session begins.
-    this.game.beginTrialSession(trial);
-    if (id === 'parkour') trial.mark = this.markGoal(trial, 110, 46, 64);
-    else if (id === 'arena') this.spawnWave(trial, 0);
-    else {
-      this.placeShards(trial, 10);
-      this.spawnRacers(trial);
-    }
-  }
-
-  markGoal(trial, x, y, z) {
-    const label = this.game.view.makeLabel('FINISH', '#ffd166', 1.1);
-    label.position.set(x + 0.5, y + 7, z + 0.5);
-    this.game.view.scene.add(label);
-    trial.markers.push(label);
-    const light = new THREE.PointLight(0xffd166, 2.2, 30);
-    light.position.set(x + 0.5, y + 4, z + 0.5);
-    this.game.view.scene.add(light);
-    trial.markers.push(light);
-    return { x, y, z };
-  }
-
-  spawnWave(trial, index) {
-    trial.wave = index;
-    const kinds = trial.waves[index];
-    kinds.forEach((kind, i) => {
-      const angle = (i / kinds.length) * Math.PI * 2;
-      const x = 64 + Math.cos(angle) * (8 + (i % 3));
-      const z = 64 + Math.sin(angle) * (8 + (i % 3));
-      const entity = this.game.entities.spawn(kind, x, 22, z);
-      entity.trial = trial;
-    });
-    this.game.hud.toast(`WAVE ${index + 1} — ${kinds.length} hostiles`, 'chaos');
-    this.game.audio.play('chaos');
-  }
-
-  placeShards(trial, count) {
-    for (let i = 0; i < count; i += 1) {
-      const x = 44 + ((i * 13) % 40);
-      const z = 44 + ((i * 29) % 40);
-      const mesh = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.44, 0),
-        new THREE.MeshBasicMaterial({ color: 0x57e6d8, toneMapped: false }),
-      );
-      mesh.position.set(x + 0.5, 22.2, z + 0.5);
-      this.game.view.scene.add(mesh);
-      trial.shards.push({ mesh, x: x + 0.5, z: z + 0.5, takenBy: null });
-    }
-  }
-
-  spawnRacers(trial) {
-    const spots = [
-      { x: 48.5, z: 48.5 },
-      { x: 80.5, z: 80.5 },
-    ];
-    spots.forEach((spot, i) => {
-      const bot = this.game.entities.spawn('bot', spot.x, 21, spot.z, { name: BOT_NAMES[i] });
-      bot.trialBot = true;
-      bot.raceScore = 0;
-      bot.raceTarget = null;
-      trial.bots.push(bot);
-    });
-  }
-
-  update(dt) {
-    const trial = this.active;
-    if (!trial) return;
-    trial.time += dt;
-    trial.timer -= dt;
-    if (trial.timer <= 0) {
-      this.finish(false, 'The clock ran out.');
-      return;
-    }
-    if (trial.id === 'parkour') this.updateParkour(trial, dt);
-    else if (trial.id === 'arena') this.updateArena(trial, dt);
-    else this.updateRace(trial, dt);
-    this.game.hud.setTrial({
-      name: trial.def.name,
-      info: `${trial.info}  ·  ${trial.id === 'arena' ? `SCORE ${trial.score}` : trial.id === 'race' ? `SHARDS ${trial.score}/8` : `LIVES ${trial.lives}`}`,
-      timer: trial.timer.toFixed(1),
-    });
-  }
-
-  updateParkour(trial, dt) {
-    const player = this.game.player;
-    // Checkpoints: standing on a course island records it.
-    if (player.onGround && player.pos.y > 15) {
-      trial.checkpoint = { x: player.pos.x, y: player.pos.y + 1, z: player.pos.z };
-    }
-    if (player.pos.y < 4) {
-      trial.lives -= 1;
-      this.game.audio.play('hurt');
-      if (trial.lives <= 0) {
-        this.finish(false, 'Out of lives on the course.');
-        return;
-      }
-      player.pos.set(trial.checkpoint.x, trial.checkpoint.y + 1, trial.checkpoint.z);
-      player.vel.set(0, 0, 0);
-      this.game.hud.toast(`Fell — ${trial.lives} lives left.`, 'bad');
-      return;
-    }
-    const goal = trial.mark;
-    if (Math.hypot(player.pos.x - goal.x, player.pos.z - goal.z) < 3 && Math.abs(player.pos.y - goal.y) < 4) {
-      this.finish(true, `Course cleared in ${trial.time.toFixed(1)}s!`);
-    }
-    void dt;
-  }
-
-  updateArena(trial, dt) {
-    const alive = this.game.entities.list.filter((e) => e.alive && e.hostile).length;
-    const remaining = trial.waves[trial.wave].length - alive;
-    trial.score = Math.max(trial.score, 0);
-    if (alive === 0) {
-      trial.waveTimer += dt;
-      if (trial.waveTimer > 2.2) {
-        trial.waveTimer = 0;
-        if (trial.wave + 1 < trial.waves.length) {
-          this.game.player.heal(18);
-          this.game.hud.toast('Wave cleared — +18 health. Next wave incoming.', 'gold');
-          this.spawnWave(trial, trial.wave + 1);
-        } else {
-          this.finish(true, `Arena cleared with a score of ${trial.score}!`);
-        }
-      }
-    }
-    void remaining;
-    if (this.game.player.pos.y < 8) this.finish(false, 'Fell out of the arena.');
-  }
-
-  updateRace(trial, dt) {
-    const player = this.game.player;
-    for (const shard of trial.shards) {
-      if (shard.takenBy) continue;
-      shard.mesh.rotation.y += dt * 2.4;
-      shard.mesh.position.y = 22.2 + Math.sin(performance.now() * 0.003 + shard.x) * 0.18;
-      const pd = Math.hypot(player.pos.x - shard.x, player.pos.z - shard.z);
-      if (pd < 1.3) {
-        shard.takenBy = 'player';
-        trial.shards = trial.shards.filter((s) => s !== shard);
-        this.game.view.scene.remove(shard.mesh);
-        this.game.audio.play('coin');
-        trial.score += 1;
-        if (trial.score >= 8) {
-          this.finish(true, `Race won with ${trial.score} shards!`);
-          return;
-        }
-        continue;
-      }
-    }
-    // BOT rivals head for the closest shard, always labelled BOT.
-    for (const bot of trial.bots) {
-      if (!bot.alive) continue;
-      if (!bot.raceTarget || !trial.shards.includes(bot.raceTarget)) {
-        let best = null;
-        let bestD = Infinity;
-        for (const shard of trial.shards) {
-          const d = Math.hypot(bot.pos.x - shard.x, bot.pos.z - shard.z);
-          if (d < bestD) { bestD = d; best = shard; }
-        }
-        bot.raceTarget = best;
-      }
-      const target = bot.raceTarget;
-      if (target) {
-        const dx = target.x - bot.pos.x;
-        const dz = target.z - bot.pos.z;
-        const d = Math.hypot(dx, dz) || 1;
-        bot.pos.x += (dx / d) * bot.def.speed * 0.62 * dt;
-        bot.pos.z += (dz / d) * bot.def.speed * 0.62 * dt;
-        bot.pos.y = 21;
-        bot.mesh.position.set(bot.pos.x, 21, bot.pos.z);
-        if (d < 1.1) {
-          trial.shards = trial.shards.filter((s) => s !== target);
-          this.game.view.scene.remove(target.mesh);
-          bot.raceTarget = null;
-          bot.raceScore += 1;
-          if (bot.raceScore >= 8) {
-            this.finish(false, `${bot.label} reached eight shards first.`);
-            return;
+      for (const [px, py, pz] of platforms) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          for (let dz = -1; dz <= 1; dz += 1) {
+            w.setRaw(px + dx, py, pz + dz, BLOCK.PLANK);
+            game.state.buildStack.push([px + dx, py, pz + dz]);
           }
         }
       }
+      this.state.beacons = [platforms[1], platforms[3], platforms[5]].map(([px, py, pz], i) =>
+        game.spawnBeacon({ x: px + 0.5, y: py + 1.2, z: pz + 0.5 }, i === 2 ? '#ffd166' : '#8fb3ff'));
+      this.goal = 3;
+    } else if (def.id === 'zombie') {
+      floor(x0, x1, z0, z1);
+      for (let x = x0; x <= x1; x += 1) {
+        w.setRaw(x, y, z0, BLOCK.BRICK);
+        w.setRaw(x, y, z1, BLOCK.BRICK);
+      }
+      for (let z = z0; z <= z1; z += 1) {
+        w.setRaw(x0, y, z, BLOCK.BRICK);
+        w.setRaw(x1, y, z, BLOCK.BRICK);
+      }
+      for (let i = 0; i < 3; i += 1) {
+        const pos = { x: x0 + 6 + i * 6, z: z0 + 4, y };
+        game.entities.spawnMob('riftling', { x: pos.x, y: y + 1, z: pos.z });
+      }
+      this.goal = 12;
+    } else if (def.id === 'treasure') {
+      floor(x0, x1, z0, z1, BLOCK.MOSS);
+      for (let i = 0; i < 4; i += 1) {
+        const px = x0 + 4 + i * 6;
+        for (let dy = 1; dy <= 3; dy += 1) {
+          for (let dz = -1; dz <= 1; dz += 1) w.setRaw(px, y + dy, z0 + 8 + dz, BLOCK.BRICK);
+        }
+      }
+      for (let i = 0; i < 5; i += 1) {
+        const px = x0 + 4 + i * 5;
+        const pz = z0 + 6 + (i % 3) * 8;
+        w.set(px, y + 1, pz, BLOCK.CACHE);
+        this.state.marks.push({ x: px, y: y + 1, z: pz });
+      }
+      this.goal = 5;
+    } else if (def.id === 'skysurvival') {
+      spawn = { x: x0 + 12.5, y: y + 1.2, z: z0 + 14.5 };
+      for (let x = x0 + 8; x <= x0 + 16; x += 1) {
+        for (let z = z0 + 10; z <= z0 + 18; z += 1) {
+          const d = Math.hypot(x - (x0 + 12), z - (z0 + 14));
+          if (d > 5) continue;
+          w.setRaw(x, y, z, BLOCK.GRASS);
+          game.state.buildStack.push([x, y, z]);
+        }
+      }
+      this.state.survive = 60;
+      this.goal = 60;
+    } else if (def.id === 'blockbattle') {
+      floor(x0, x1, z0, z1);
+      for (let i = 0; i < 8; i += 1) {
+        const px = x0 + 4 + (i % 4) * 5;
+        const pz = z0 + 8 + Math.floor(i / 4) * 8;
+        w.set(px, y + 1, pz, BLOCK.GLOWSTONE);
+        this.state.marks.push({ x: px, y: y + 1, z: pz });
+        this.state.built.push([px, y + 1, pz]);
+      }
+      game.entities.spawn('companion', { x: x0 + 6, y: y + 1, z: z0 + 20 }, {
+        label: 'BOT Pebble', color: '#8fb3ff', hostile: false,
+      });
+      this.goal = 8;
+    }
+    game.rebuildArea(x0 - 2, x1 + 2, z0 - 2, z1 + 2);
+    return spawn;
+  }
+
+  /** Called by game.onMine for trial objectives. */
+  noteMine(id, x, y, z) {
+    if (!this.def) return;
+    if (this.def.id === 'treasure' && id === BLOCK.CACHE) {
+      this.progress += 1;
+    }
+    if (this.def.id === 'blockbattle' && id === BLOCK.GLOWSTONE) {
+      const i = this.state.marks.findIndex((m) => m.x === x && m.y === y && m.z === z);
+      if (i >= 0) {
+        this.state.marks.splice(i, 1);
+        this.progress += 1;
+      }
     }
   }
 
-  finish(success, message) {
-    const trial = this.active;
-    if (!trial || trial.done) return;
-    trial.done = true;
-    for (const shard of trial.shards) this.game.view.scene.remove(shard.mesh);
-    for (const marker of trial.markers) this.game.view.scene.remove(marker);
-    trial.shards = [];
-    trial.markers = [];
-    this.active = null;
-    this.game.endTrialSession(trial, success, message, trial.def.rewardXp);
+  /** Called by game.onKill. */
+  noteKill(kind) {
+    if (!this.def) return;
+    if (this.def.id === 'zombie' && (kind === 'riftling' || kind === 'zombie')) {
+      this.state.kills += 1;
+      this.progress = this.state.kills;
+    }
   }
 
-  stop() {
-    const trial = this.active;
-    if (!trial) return;
-    for (const shard of trial.shards) this.game.view.scene.remove(shard.mesh);
-    for (const marker of trial.markers) this.game.view.scene.remove(marker);
-    this.active = null;
+  /** Trial clock and win/lose checks. */
+  update(dt) {
+    if (!this.def || this.done) return;
+    const game = this.game;
+    this.timer -= dt;
+    const p = game.player;
+    if (this.def.id === 'parkour') {
+      for (const beacon of this.state.beacons) {
+        if (beacon.used) continue;
+        if (Math.hypot(beacon.pos.x - p.pos.x, beacon.pos.y - p.pos.y, beacon.pos.z - p.pos.z) < 2.2) {
+          beacon.used = true;
+          game.removeBeacon(beacon);
+          this.progress += 1;
+          game.audio.sfx('pickup');
+          game.hud.toast(`Beacon ${this.progress}/3 — keep moving!`, 'good');
+        }
+      }
+      if (p.pos.y < ARENA.y - 7) {
+        this.state.lives -= 1;
+        game.hud.toast(`You fell. ${this.state.lives} lives left.`, 'warn');
+        game.audio.sfx('hurt');
+        p.spawnAt(ARENA.x0 + 4.5, ARENA.y + 1.2, ARENA.z0 + 14.5, Math.PI * 0.5);
+        p.health = 100;
+        if (this.state.lives <= 0) return this.finish(false, 'The course ate all three lives.');
+      }
+    } else if (this.def.id === 'zombie') {
+      if (this.progress >= this.goal) return this.finish(true);
+      if (game.entities.count('riftling') < 4) {
+        const angle = Math.random() * Math.PI * 2;
+        game.entities.spawnMob('riftling', {
+          x: p.pos.x + Math.cos(angle) * 7, y: ARENA.y + 1, z: p.pos.z + Math.sin(angle) * 7,
+        });
+      }
+    } else if (this.def.id === 'treasure') {
+      if (this.progress >= this.goal) return this.finish(true);
+    } else if (this.def.id === 'skysurvival') {
+      this.progress = Math.max(0, 60 - this.timer);
+      if (p.pos.y < ARENA.y - 7) return this.finish(false, 'You slipped into the void.');
+      this.state.spawn = (this.state.spawn ?? 0) - dt;
+      if (this.state.spawn <= 0) {
+        this.state.spawn = 3.5;
+        const angle = Math.random() * Math.PI * 2;
+        game.entities.spawnMob(Math.random() > 0.5 ? 'shade' : 'alien', {
+          x: p.pos.x + Math.cos(angle) * 8, y: p.pos.y + 4, z: p.pos.z + Math.sin(angle) * 8,
+        });
+      }
+      if (this.timer <= 0) return this.finish(true);
+    } else if (this.def.id === 'blockbattle') {
+      if (this.progress >= this.goal) return this.finish(true);
+      this.state.botTimer = (this.state.botTimer ?? 5) - dt;
+      if (this.state.botTimer <= 0) {
+        this.state.botTimer = 4.5;
+        this.state.bot += 1;
+        game.hud.toast(`BOT Pebble broke a marked block (${this.state.bot}/8).`, 'warn');
+        if (this.state.bot >= this.goal) return this.finish(false, 'BOT Pebble was faster. The bots are not people.');
+      }
+    }
+    if (this.timer <= 0) {
+      this.finish(false, 'The clock ran dry.');
+    }
+  }
+
+  /** End the run, pay XP on a win, clear the arena and return to the world. */
+  finish(win, line = '') {
+    if (this.done) return;
+    this.done = true;
+    const game = this.game;
+    const def = this.def;
+    if (win) {
+      game.progress.addXp(def.rewardXp);
+      game.progress.addScore(200);
+      game.progress.tick('trials', 1);
+      game.audio.sfx('win');
+      game.hud.toast(`${def.name} cleared! +${def.rewardXp} XP`, 'good');
+    } else {
+      game.hud.toast(`${def.name} failed — ${line}`, 'warn');
+      game.audio.sfx('hurt');
+    }
+    this.cleanup();
+    this.def = null;
+    game.mode = 'play';
+    if (this.returnPos) {
+      game.player.spawnAt(this.returnPos.x, this.returnPos.y + 1.5, this.returnPos.z);
+      game.player.health = Math.max(40, game.player.health);
+    }
+  }
+
+  /** Abort without a reward (Esc / pause). */
+  abort() {
+    if (!this.def) return;
+    this.done = true;
+    this.cleanup();
+    this.def = null;
+    this.game.mode = 'play';
+    if (this.returnPos) this.game.player.spawnAt(this.returnPos.x, this.returnPos.y + 1.5, this.returnPos.z);
+  }
+
+  /** Put the arena back to empty sky and drop trial creatures. */
+  cleanup() {
+    const game = this.game;
+    const w = game.world;
+    const { x0, x1, z0, z1, y } = ARENA;
+    for (let x = x0 - 3; x <= x1 + 3; x += 1) {
+      for (let z = z0 - 3; z <= z1 + 3; z += 1) {
+        for (let yy = y - 9; yy <= y + 20; yy += 1) w.setRaw(x, yy, z, BLOCK.AIR);
+      }
+    }
+    for (const beacon of this.state.beacons ?? []) game.removeBeacon(beacon);
+    this.state.beacons = [];
+    game.rebuildArea(x0 - 3, x1 + 3, z0 - 3, z1 + 3);
+    game.entities.clear();
+  }
+
+  /** The HUD's trial strip. */
+  info() {
+    if (!this.def) return null;
+    return {
+      name: this.def.name,
+      objective: this.def.blurb,
+      timer: Math.max(0, this.timer),
+      progress: Math.floor(this.progress),
+      goal: this.goal,
+      lives: this.state.lives,
+      bot: this.state.bot,
+    };
   }
 }

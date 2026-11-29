@@ -1,144 +1,109 @@
-// Turns one 16×72×16 chunk of blocks into two buffer geometries: the lit world (stone, turf,
-// planks…) and the glowing one (lava, crystals, gold) drawn unlit. Faces between two solid blocks
-// are dropped, and every corner is darkened by its neighbours so caves and overhangs read in 3D.
-import { THREE } from './three.js';
-import { BLOCK, BLOCKS, WORLD_SIZE } from './config.js';
-import { hash2 } from './rng.js';
+// Turns a 16×16 column of blocks into one BufferGeometry: only faces that touch air or
+// a fluid survive, and each vertex gets a baked shade plus a cheap ambient-occlusion
+// darkening, so the world reads with depth under a single material.
 
-const { x: SX, y: SY, z: SZ, chunk: CS } = WORLD_SIZE;
+import { WORLD, BLOCKS, BLOCK } from './config.js';
+import { tileUV } from './textures.js';
 
-// corners are listed counter-clockwise seen from outside, with their uv corner.
+const { sx: SX, sy: SY, sz: SZ, chunk: CHUNK } = WORLD;
+const idx = (x, y, z) => x + z * SX + y * SX * SZ;
+
+// Six faces: normal, four corners (counter-clockwise from outside), shade and which
+// tile of [top, side, bottom] the face uses.
 const FACES = [
-  { dir: [1, 0, 0], axis: 0, sign: 1, light: 0.80, corners: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
-  { dir: [-1, 0, 0], axis: 0, sign: -1, light: 0.70, corners: [[0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 0, 0]] },
-  { dir: [0, 1, 0], axis: 1, sign: 1, light: 1.0, corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
-  { dir: [0, -1, 0], axis: 1, sign: -1, light: 0.48, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
-  { dir: [0, 0, 1], axis: 2, sign: 1, light: 0.88, corners: [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]] },
-  { dir: [0, 0, -1], axis: 2, sign: -1, light: 0.62, corners: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] },
+  { n: [1, 0, 0], corners: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], shade: 0.82, tile: 1 },
+  { n: [-1, 0, 0], corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], shade: 0.72, tile: 1 },
+  { n: [0, 1, 0], corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], shade: 1.0, tile: 0 },
+  { n: [0, -1, 0], corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], shade: 0.5, tile: 2 },
+  { n: [0, 0, 1], corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], shade: 0.9, tile: 1 },
+  { n: [0, 0, -1], corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], shade: 0.76, tile: 1 },
 ];
-const UV = [[0, 1], [0, 0], [1, 0], [1, 1]];
 
-// Fixed triangulation of each quad.
-const TRIS = [0, 1, 2, 0, 2, 3];
+const UV = [[0, 0], [1, 0], [1, 1], [0, 1]];
 
-class Bucket {
-  constructor() {
-    this.pos = [];
-    this.norm = [];
-    this.color = [];
-    this.uv = [];
-    this.index = [];
-    this.count = 0;
-  }
-
-  quad(px, py, pz, face, uvRect, light) {
-    const n = face.dir;
-    const base = this.count;
-    for (let i = 0; i < 4; i += 1) {
-      const c = face.corners[i];
-      this.pos.push(px + c[0], py + c[1], pz + c[2]);
-      this.norm.push(n[0], n[1], n[2]);
-      const u = uvRect.u0 + (uvRect.u1 - uvRect.u0) * (UV[i][0] ? 1 : 0);
-      const v = uvRect.v0 + (uvRect.v1 - uvRect.v0) * (UV[i][1] ? 1 : 0);
-      this.uv.push(u, v);
-      this.color.push(light, light, light);
-    }
-    for (const t of TRIS) this.index.push(base + t);
-    this.count += 4;
-  }
-
-  geometry() {
-    if (this.count === 0) return null;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.norm, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(this.color, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
-    geo.setIndex(this.index);
-    geo.computeBoundingSphere();
-    return geo;
-  }
+/** Whether a face between `here` and `there` should be drawn. */
+function exposed(id, neighbour) {
+  if (neighbour === BLOCK.AIR) return true;
+  const n = BLOCKS[neighbour];
+  if (n.fluid) return !BLOCKS[id].fluid;
+  return false;
 }
 
-/** How dark a face corner is, from the solid blocks packed around it. */
-function cornerShade(world, bx, by, bz, face, corner) {
-  const axis = face.axis;
-  const u = (axis + 1) % 3;
-  const v = (axis + 2) % 3;
-  const p = [0, 0, 0];
-  p[axis] = face.sign;
-  const su = corner[u] === 0 ? -1 : 1;
-  const sv = corner[v] === 0 ? -1 : 1;
-  const sample = (du, dv) => {
-    const q = [bx + p[0], by + p[1], bz + p[2]];
-    q[u] += du;
-    q[v] += dv;
-    return world.get(q[0], q[1], q[2]);
+/** A corner's ambient occlusion from the three blocks around it, 0 (dark) to 3 (open). */
+function occlusion(world, x, y, z, face, corner) {
+  const axis = face.n[0] !== 0 ? 0 : face.n[1] !== 0 ? 1 : 2;
+  const axes = [0, 1, 2].filter((a) => a !== axis);
+  const s1 = corner[axes[0]] ? 1 : -1;
+  const s2 = corner[axes[1]] ? 1 : -1;
+  const sample = (d1, d2) => {
+    const offset = [0, 0, 0];
+    offset[axes[0]] = s1 * d1;
+    offset[axes[1]] = s2 * d2;
+    return world.solid(x + face.n[0] + offset[0], y + face.n[1] + offset[1], z + face.n[2] + offset[2]) ? 1 : 0;
   };
-  const a = BLOCKS[sample(su, 0)].solid;
-  const b = BLOCKS[sample(0, sv)].solid;
-  const c = BLOCKS[sample(su, sv)].solid;
-  if (a && b) return 0.52;
-  let occ = 0;
-  if (a) occ += 1;
-  if (b) occ += 1;
-  if (c) occ += 1;
-  return [1, 0.8, 0.64, 0.52][occ];
+  const a = sample(1, 0);
+  const b = sample(0, 1);
+  const c = sample(1, 1);
+  if (a && b) return 0;
+  return 3 - (a + b + c);
 }
 
-/**
- * Build the geometry of chunk (cx, cz). `atlas.uv(tile)` gives the tile's uv rectangle.
- * Returns { opaque, glow } BufferGeometries (either may be null).
- */
-export function buildChunk(world, cx, cz, atlas) {
-  const opaque = new Bucket();
-  const glow = new Bucket();
-  const x0 = cx * CS;
-  const z0 = cz * CS;
+/** Build one chunk's geometry (positions, uvs, colours, indices). */
+export function meshChunk(world, cx, cz, THREE) {
+  const positions = [];
+  const uvs = [];
+  const colours = [];
+  const indices = [];
+  let vertex = 0;
+  const x0 = cx * CHUNK;
+  const z0 = cz * CHUNK;
+  const x1 = Math.min(SX, x0 + CHUNK);
+  const z1 = Math.min(SZ, z0 + CHUNK);
 
-  for (let x = x0; x < Math.min(x0 + CS, SX); x += 1) {
-    for (let z = z0; z < Math.min(z0 + CS, SZ); z += 1) {
+  for (let z = z0; z < z1; z += 1) {
+    for (let x = x0; x < x1; x += 1) {
       for (let y = 0; y < SY; y += 1) {
-        const id = world.get(x, y, z);
+        const id = world.blocks[idx(x, y, z)];
         if (id === BLOCK.AIR) continue;
-        const block = BLOCKS[id];
-        const bucket = block.glow ? glow : opaque;
-        if (!block.solid && !block.glow) continue;
+        const def = BLOCKS[id];
         for (const face of FACES) {
-          const nx = x + face.dir[0];
-          const ny = y + face.dir[1];
-          const nz = z + face.dir[2];
-          const nid = world.get(nx, ny, nz);
-          const neighbourSolid = BLOCKS[nid].solid;
-          if (block.fluid) {
-            if (nid === id || neighbourSolid) continue;
-          } else if (neighbourSolid) {
-            continue;
-          }
-          const tile = block.tiles[face.dir[1] > 0 ? 0 : face.dir[1] < 0 ? 2 : 1];
-          const uvRect = atlas.uv(tile);
-          // A pinch of per-block tint breaks up large flat surfaces of one material.
-          const tint = 0.92 + hash2(x + y * 7, z + y * 13, 5) * 0.13;
-          if (bucket === opaque) {
-            const base = opaque.count;
-            for (let i = 0; i < 4; i += 1) {
-              const c = face.corners[i];
-              opaque.pos.push(x + c[0], y + c[1], z + c[2]);
-              opaque.norm.push(face.dir[0], face.dir[1], face.dir[2]);
-              const u = uvRect.u0 + (uvRect.u1 - uvRect.u0) * UV[i][0];
-              const v = uvRect.v0 + (uvRect.v1 - uvRect.v0) * UV[i][1];
-              opaque.uv.push(u, v);
-              const l = Math.min(1.12, face.light * cornerShade(world, x, y, z, face, c) * tint);
-              opaque.color.push(l, l, l);
+          const nb = world.get(x + face.n[0], y + face.n[1], z + face.n[2]);
+          if (!exposed(id, nb)) continue;
+          const tile = def.tiles[face.tile];
+          const uv = tileUV(tile);
+          const base = vertex;
+          for (let k = 0; k < 4; k += 1) {
+            const corner = face.corners[k];
+            positions.push(x + corner[0], y + corner[1], z + corner[2]);
+            uvs.push(uv.u0 + (uv.u1 - uv.u0) * UV[k][0], uv.v0 + (uv.v1 - uv.v0) * UV[k][1]);
+            const ao = def.fluid ? 3 : occlusion(world, x, y, z, face, corner);
+            const light = face.shade * (0.6 + (0.4 * ao) / 3);
+            let r = light;
+            let g = light;
+            let b = light;
+            if (def.glow) {
+              r = Math.min(1, light + 0.35);
+              g = Math.min(1, light + 0.3);
+              b = Math.min(1, light + 0.2);
             }
-            for (const t of TRIS) opaque.index.push(base + t);
-            opaque.count += 4;
-          } else {
-            glow.quad(x, y, z, face, uvRect, 1);
+            colours.push(r, g, b);
           }
+          indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+          vertex += 4;
         }
       }
     }
   }
-  return { opaque: opaque.geometry(), glow: glow.geometry() };
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  geometry.setIndex(indices);
+  geometry.computeBoundingSphere();
+  return geometry;
 }
+
+/** How many chunks across the map. */
+export const CHUNKS_X = Math.ceil(SX / CHUNK);
+export const CHUNKS_Z = Math.ceil(SZ / CHUNK);

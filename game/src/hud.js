@@ -1,12 +1,14 @@
-// The DOM heads-up display: hearts, stamina, hunger, region and clock, the chaos meter, the boss bar,
-// the hotbar, XP, toasts and mission chip. It only reads game state and writes elements; no game logic.
-import { BLOCKS, PLAYER, REGIONS, xpForLevel } from './config.js';
+// The DOM heads-up display: vitals, region, chaos event panel with countdown, boss bar,
+// score, level, hotbar, missions, trial strip and toasts. This file only paints; it never
+// decides game rules.
+
+import { BLOCKS, CLASSES, MISSIONS, PLAYER } from './config.js';
 
 const $ = (id) => document.getElementById(id);
 
 export class Hud {
   constructor() {
-    this.elements = {
+    this.el = {
       hearts: $('hearts'),
       stamina: $('stamina-fill'),
       hunger: $('hunger-fill'),
@@ -31,167 +33,164 @@ export class Hud {
       hotbar: $('hotbar'),
       slotName: $('slot-name'),
       toasts: $('toasts'),
-      missionText: $('mission-text'),
+      mission: $('mission-text'),
       missionProgress: $('mission-progress'),
-      frost: $('overlay-frost'),
-      lava: $('overlay-lava'),
-      trialHud: $('minigame-hud'),
+      score: $('score-value'),
+      banner: $('event-banner'),
+      trial: $('minigame-hud'),
       trialName: $('trial-name'),
       trialInfo: $('trial-info'),
       trialTimer: $('trial-timer'),
+      objective: $('objective-chip'),
+      hurt: $('overlay-hurt'),
+      dark: $('overlay-dark'),
+      frost: $('overlay-frost'),
+      lava: $('overlay-lava'),
     };
-    this.hotbarSignature = '';
-    this.heartsSignature = '';
-    this.toastTimer = 0;
-    this.lastHurt = 0;
-    this.buildHearts(10);
-  }
-
-  buildHearts(max) {
-    const { hearts } = this.elements;
-    hearts.innerHTML = '';
-    for (let i = 0; i < max; i += 1) {
-      const heart = document.createElement('div');
+    this.toastTimes = [];
+    this.lastHotbar = '';
+    this.bannerTimer = null;
+    this.hearts = [];
+    for (let i = 0; i < 10; i += 1) {
+      const heart = document.createElement('i');
       heart.className = 'heart';
-      hearts.appendChild(heart);
+      this.el.hearts?.appendChild(heart);
+      this.hearts.push(heart);
     }
   }
 
-  setVitals(player) {
-    const hp = Math.ceil((player.health / PLAYER.maxHealth) * 10);
-    if (this.heartsSignature !== hp) {
-      this.heartsSignature = hp;
-      const hearts = this.elements.hearts.children;
-      for (let i = 0; i < hearts.length; i += 1) hearts[i].classList.toggle('empty', i >= hp);
+  /** Paint the whole HUD for one frame. */
+  update(game) {
+    const p = game.player;
+    const prog = game.progress;
+    const heartsFull = Math.ceil((p.health / PLAYER.maxHealth) * 10);
+    for (let i = 0; i < this.hearts.length; i += 1) this.hearts[i].classList.toggle('empty', i >= heartsFull);
+    if (this.el.stamina) this.el.stamina.style.width = `${(p.stamina / PLAYER.maxStamina) * 100}%`;
+    if (this.el.hunger) this.el.hunger.style.width = `${(p.hunger / PLAYER.maxHunger) * 100}%`;
+    if (this.el.region) this.el.region.textContent = game.world.regionName(p.pos.x, p.pos.z);
+    if (this.el.clock) this.el.clock.textContent = `DAY ${game.day} · ${game.clockText()}`;
+    if (this.el.weather) this.el.weather.textContent = game.weatherLine();
+
+    const chaos = game.chaos.snapshot();
+    if (this.el.chaosTitle) this.el.chaosTitle.textContent = chaos.name;
+    if (this.el.chaosLabel) {
+      this.el.chaosLabel.textContent = chaos.combo ? 'CHAOS COMBO' : chaos.event ? 'CHAOS EVENT' : 'CHAOS DIMENSION';
     }
-    this.elements.stamina.style.width = `${Math.max(0, player.stamina)}%`;
-    this.elements.hunger.style.width = `${Math.max(0, player.hunger)}%`;
-    document.getElementById('hud').style.display = '';
-  }
-
-  setWorld(regionId, timeOfDay, day, weather) {
-    const region = REGIONS[regionId] ?? REGIONS.forest;
-    if (this.elements.region.textContent !== region.name) this.elements.region.textContent = region.name;
-    const hours = Math.floor(timeOfDay * 24);
-    const minutes = Math.floor((timeOfDay * 24 - hours) * 60);
-    this.elements.clock.textContent = `DAY ${day} · ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-    this.elements.weather.textContent = weather ? weather[0].toUpperCase() + weather.slice(1) : 'Clear skies';
-  }
-
-  setChaos(state) {
-    const box = this.elements.chaosBox;
-    if (!state) {
-      this.elements.chaosLabel.textContent = 'CHAOS';
-      this.elements.chaosTimer.textContent = '--';
-      this.elements.chaosTitle.textContent = 'Stable for now';
-      this.elements.chaosObjective.textContent = 'Next chaos event soon';
-      this.elements.chaosReward.textContent = '';
-      this.elements.chaosFill.style.width = '0%';
-      box.classList.remove('live');
-      return;
+    if (this.el.chaosTimer) {
+      this.el.chaosTimer.textContent = chaos.event ? `${Math.ceil(chaos.timer)}s` : chaos.upcoming ? `in ${chaos.upcoming}s` : '—';
     }
-    this.elements.chaosLabel.textContent = state.live ? 'CHAOS EVENT' : 'CHAOS INCOMING';
-    this.elements.chaosTimer.textContent = state.timerText ?? '';
-    this.elements.chaosTitle.textContent = state.name;
-    const tally = state.live && state.goal ? ` — ${Math.min(state.done ?? 0, state.goal)}/${state.goal}` : '';
-    this.elements.chaosObjective.textContent = `${state.objective ?? ''}${tally}`;
-    this.elements.chaosReward.textContent = state.reward ?? '';
-    this.elements.chaosFill.style.width = `${Math.round((state.fill ?? 0) * 100)}%`;
-    box.classList.toggle('live', Boolean(state.live));
-    box.style.borderColor = state.color ?? '';
-  }
-
-  setBoss(boss) {
-    const bar = this.elements.bossBar;
-    if (!boss) {
-      bar.classList.add('hidden');
-      return;
+    if (this.el.chaosObjective) {
+      this.el.chaosObjective.textContent = chaos.event
+        ? `${chaos.objective}  (${chaos.progress}/${chaos.goal})`
+        : chaos.upcoming ? 'The dimension is holding its breath' : 'Calm between storms';
     }
-    bar.classList.remove('hidden');
-    this.elements.bossName.textContent = boss.name;
-    this.elements.bossNote.textContent = boss.note ?? '';
-    this.elements.bossFill.style.width = `${Math.max(0, Math.min(100, (boss.hp / boss.maxHp) * 100))}%`;
-  }
+    if (this.el.chaosReward) {
+      const ev = chaos.event;
+      this.el.chaosReward.textContent = ev ? `REWARD +${ev.reward.xp} XP · +${ev.reward.score} score` : '';
+    }
+    if (this.el.chaosFill) {
+      const fill = chaos.event ? Math.min(1, chaos.progress / Math.max(1, chaos.goal)) : 0;
+      this.el.chaosFill.style.width = `${fill * 100}%`;
+      this.el.chaosFill.style.background = chaos.color;
+    }
+    this.el.chaosBox?.style.setProperty('--chaos', chaos.color);
+    this.el.chaosBox?.classList.toggle('live', Boolean(chaos.event));
 
-  setCompass(yaw) {
-    const deg = ((-yaw * 180) / Math.PI + 360 + 180) % 360;
-    const points = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-    this.elements.compass.textContent = points[Math.round(deg / 45) % 8];
-  }
-
-  setLevel(progress) {
-    const def = progress.classDef();
-    this.elements.classChip.textContent = `${def.name.toUpperCase()} ${def.icon} · Lv ${progress.level}`;
-    const need = xpForLevel(progress.level);
-    this.elements.xpFill.style.width = `${Math.min(100, (progress.xp / need) * 100)}%`;
-    this.elements.xpText.textContent = `${progress.xp} / ${need} XP · ${progress.cooldown > 0 ? `ability ${progress.cooldown.toFixed(1)}s` : 'ability ready'}`;
-  }
-
-  setHotbar(progress) {
-    const signature = `${progress.slot}|${progress.hotbar.join(',')}|${progress.hotbar.map((id) => (id ? progress.count(id) : 0)).join(',')}`;
-    if (signature === this.hotbarSignature) return;
-    this.hotbarSignature = signature;
-    const bar = this.elements.hotbar;
-    bar.innerHTML = '';
-    progress.hotbar.forEach((id, index) => {
-      const slot = document.createElement('div');
-      slot.className = `slot${index === progress.slot ? ' sel' : ''}`;
-      if (id) {
-        const block = BLOCKS[id];
-        slot.innerHTML = `<span class="key">${index + 1}</span><span class="swatch" style="background:${block.color}"></span><span class="count">${progress.count(id)}</span><span class="nametag">${block.name}</span>`;
-      } else {
-        slot.innerHTML = `<span class="key">${index + 1}</span>`;
+    const boss = game.bossEntity();
+    if (this.el.bossBar) {
+      this.el.bossBar.classList.toggle('hidden', !boss);
+      if (boss) {
+        if (this.el.bossName) this.el.bossName.textContent = boss.boss?.name ?? boss.name.toUpperCase();
+        if (this.el.bossFill) this.el.bossFill.style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
+        if (this.el.bossNote) this.el.bossNote.textContent = boss.boss?.note ?? 'It is awake.';
       }
-      bar.appendChild(slot);
-    });
-  }
-
-  showSlotName(text) {
-    const el = this.elements.slotName;
-    el.textContent = text;
-    el.classList.add('show');
-    window.clearTimeout(this.slotTimer);
-    this.slotTimer = window.setTimeout(() => el.classList.remove('show'), 1200);
-  }
-
-  setMission(line) {
-    if (!line) return;
-    this.elements.missionText.textContent = line.text;
-    this.elements.missionProgress.textContent = line.done ? 'DONE' : line.progress;
-  }
-
-  toast(text, kind = '') {
-    const el = document.createElement('div');
-    el.className = `toast ${kind}`;
-    el.textContent = text;
-    this.elements.toasts.appendChild(el);
-    while (this.elements.toasts.children.length > 5) this.elements.toasts.removeChild(this.elements.toasts.firstChild);
-    window.setTimeout(() => el.remove(), 4200);
-  }
-
-  flash() {
-    document.body.classList.add('hurt');
-    window.clearTimeout(this.flashTimer);
-    this.flashTimer = window.setTimeout(() => document.body.classList.remove('hurt'), 160);
-  }
-
-  setFrozen(on) {
-    document.body.classList.toggle('frozen', on);
-  }
-
-  setLavaNear(on) {
-    document.body.classList.toggle('lava-near', on);
-  }
-
-  setTrial(data) {
-    const hud = this.elements.trialHud;
-    if (!data) {
-      hud.classList.add('hidden');
-      return;
     }
-    hud.classList.remove('hidden');
-    this.elements.trialName.textContent = data.name;
-    this.elements.trialInfo.textContent = data.info;
-    this.elements.trialTimer.textContent = data.timer;
+
+    const klass = CLASSES.find((c) => c.id === prog.classId) ?? CLASSES[0];
+    if (this.el.classChip) this.el.classChip.textContent = `${klass.name.toUpperCase()} · Lv ${prog.level}`;
+    if (this.el.xpFill) this.el.xpFill.style.width = `${Math.min(100, (prog.xp / prog.xpNeeded()) * 100)}%`;
+    if (this.el.xpText) this.el.xpText.textContent = `${prog.xp} / ${prog.xpNeeded()} XP`;
+    if (this.el.score) this.el.score.textContent = prog.score.toLocaleString('en-US');
+
+    const mission = game.activeMission();
+    if (this.el.mission && mission) {
+      const def = MISSIONS.find((m) => m.id === mission.id);
+      this.el.mission.textContent = def?.text ?? 'Explore the verse';
+      this.el.missionProgress.textContent = `${mission.progress}/${def?.goal ?? 1}`;
+    }
+
+    this.paintHotbar(prog);
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const index = Math.round((((p.yaw * 180) / Math.PI) % 360 + 360) % 360 / 45) % 8;
+    if (this.el.compass) this.el.compass.textContent = dirs[index];
+
+    if (this.el.objective) {
+      this.el.objective.textContent = boss
+        ? `BOSS: ${boss.boss?.name ?? boss.name}`
+        : chaos.event ? `${chaos.event.name} — ${chaos.objective}` : `TODAY: ${game.activeMissionText()}`;
+    }
+
+    this.el.hurt?.style.setProperty('--hurt', p.hurtTimer > 0 ? '0.55' : '0');
+    if (this.el.dark) this.el.dark.style.opacity = String(game.darkness * 0.82);
+    if (this.el.frost) this.el.frost.style.opacity = String(game.frozen ? 0.3 : 0);
+    if (this.el.lava) this.el.lava.style.opacity = String(p.inLava ? 0.5 : game.tide > -100 && p.pos.y < game.tide ? 0.45 : 0);
+
+    const trial = game.trials.info();
+    if (this.el.trial) {
+      this.el.trial.classList.toggle('hidden', !trial);
+      if (trial) {
+        this.el.trialName.textContent = trial.name;
+        this.el.trialInfo.textContent = trial.lives !== undefined ? `${trial.progress}/${trial.goal} · ${trial.lives ?? 3} lives` : `${trial.progress}/${trial.goal} · ${trial.objective}`;
+        this.el.trialTimer.textContent = trial.timer.toFixed(1);
+      }
+    }
+  }
+
+  paintHotbar(prog) {
+    const key = `${prog.hotbar.join(',')}|${prog.selected}|${prog.hotbar.map((id) => prog.count(id)).join(',')}`;
+    if (key === this.lastHotbar) return;
+    this.lastHotbar = key;
+    if (!this.el.hotbar) return;
+    this.el.hotbar.innerHTML = '';
+    prog.hotbar.forEach((id, i) => {
+      const block = BLOCKS[id];
+      if (!block) return;
+      const slot = document.createElement('div');
+      slot.className = `slot${i === prog.selected ? ' active' : ''}`;
+      slot.innerHTML = `<span class="swatch" style="--c:${block.color}"></span><b>${i + 1}</b><i>${prog.count(id)}</i>`;
+      this.el.hotbar.appendChild(slot);
+    });
+    const selected = BLOCKS[prog.selectedBlock()];
+    if (this.el.slotName) this.el.slotName.textContent = selected && selected.name !== 'Air' ? selected.name : 'Empty hand';
+  }
+
+  /** A transient message; kind is '', 'good', 'warn', 'chaos', 'rift' or 'trial'. */
+  toast(text, kind = '') {
+    if (!this.el.toasts) return;
+    const node = document.createElement('div');
+    node.className = `toast ${kind}`;
+    node.textContent = text;
+    this.el.toasts.prepend(node);
+    setTimeout(() => node.classList.add('leaving'), 4200);
+    setTimeout(() => node.remove(), 5000);
+    while (this.el.toasts.children.length > 5) this.el.toasts.lastChild.remove();
+  }
+
+  /** The big centred announcement when an event begins. */
+  announce(title, subtitle, color = '#57e6d8') {
+    if (!this.el.banner) return;
+    this.el.banner.style.setProperty('--banner', color);
+    this.el.banner.innerHTML = `<b>${title}</b><span>${subtitle}</span>`;
+    this.el.banner.classList.add('show');
+    clearTimeout(this.bannerTimer);
+    this.bannerTimer = setTimeout(() => this.el.banner.classList.remove('show'), 3800);
+  }
+
+  /** Reset the transient DOM when a new world starts. */
+  clear() {
+    if (this.el.toasts) this.el.toasts.innerHTML = '';
+    this.el.banner?.classList.remove('show');
+    this.el.bossBar?.classList.add('hidden');
+    this.lastHotbar = '';
   }
 }

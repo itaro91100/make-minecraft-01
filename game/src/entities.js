@@ -1,415 +1,460 @@
-// Every living thing and every loose pickup: region riftlings, the Chaos King, friendly BOT
-// companions (always labelled BOT — there are no real players), projectiles, gold shards and
-// objective beacons. Enemies walk the voxel surface, chase, strike and drop loot.
-import { THREE } from './three.js';
-import { BLOCK, BLOCKS } from './config.js';
+// Mobs, bosses, their projectiles and the friendly BOT companions.
+// Every creature is a little group of boxes, animated in code — no models to load.
 
-export const MOBS = {
-  riftling: { name: 'Riftling', hp: 32, speed: 2.6, dmg: 8, color: 0x8fe36b, dark: 0x3b6b2a, size: 0.72, fly: false, aggro: 26, xp: 14, drops: [[BLOCK.CRYSTAL, 1]] },
-  emberling: { name: 'Emberling', hp: 40, speed: 3.0, dmg: 10, color: 0xff8a3d, dark: 0x7a2a10, size: 0.76, fly: false, aggro: 28, xp: 18, drops: [[BLOCK.EMBER, 1]] },
-  sandstalker: { name: 'Sand Stalker', hp: 36, speed: 3.4, dmg: 9, color: 0xdcc578, dark: 0x8a6a30, size: 0.7, fly: false, aggro: 26, xp: 16, drops: [[BLOCK.SAND, 2]] },
-  frostwisp: { name: 'Frost Wisp', hp: 26, speed: 3.6, dmg: 7, color: 0xbfe8ff, dark: 0x3a6a8a, size: 0.6, fly: true, aggro: 30, xp: 15, drops: [[BLOCK.SNOW, 2]] },
-  crystalwraith: { name: 'Crystal Wraith', hp: 46, speed: 2.4, dmg: 12, color: 0x57e6d8, dark: 0x1a5a58, size: 0.8, fly: true, aggro: 24, xp: 22, drops: [[BLOCK.CRYSTAL, 2]] },
-  brute: { name: 'Rift Brute', hp: 95, speed: 2.0, dmg: 17, color: 0xb06a8a, dark: 0x4a2438, size: 1.18, fly: false, aggro: 30, xp: 40, drops: [[BLOCK.STARMETAL, 1]] },
-  bot: { name: 'BOT', hp: 120, speed: 4.2, dmg: 7, color: 0x74e6ff, dark: 0x1a4a5a, size: 0.78, fly: false, aggro: 16, xp: 0, drops: [] },
-  king: { name: 'THE CHAOS KING', hp: 1100, speed: 2.6, dmg: 22, color: 0xff4f8b, dark: 0x3a1020, size: 2.6, fly: false, aggro: 80, xp: 500, drops: [[BLOCK.STARMETAL, 4], [BLOCK.GOLD, 6]] },
-};
+import { BOSSES, BLOCK } from './config.js';
+import { clamp } from './rng.js';
 
-function box(w, h, d, color, x, y, z, emissive = 0x000000) {
+let nextId = 1;
+
+/** One box on a creature: size, colour, offset and an optional name for animation. */
+function part(THREE, group, w, h, d, color, x, y, z, name = '') {
   const mesh = new THREE.Mesh(
     new THREE.BoxGeometry(w, h, d),
-    new THREE.MeshLambertMaterial({ color, emissive, emissiveIntensity: 1 }),
+    new THREE.MeshLambertMaterial({ color, emissive: color, emissiveIntensity: 0.12 }),
   );
   mesh.position.set(x, y, z);
+  mesh.castShadow = false;
+  if (name) mesh.name = name;
+  group.add(mesh);
   return mesh;
 }
 
-function buildBody(def) {
-  const group = new THREE.Group();
-  const s = def.size;
-  // A stumpy voxel body: legs, torso, head, and two glowing eyes.
-  const legColor = def.dark;
-  group.add(box(0.24 * s, 0.55 * s, 0.24 * s, legColor, -0.16 * s, 0.28 * s, 0));
-  group.add(box(0.24 * s, 0.55 * s, 0.24 * s, legColor, 0.16 * s, 0.28 * s, 0));
-  group.add(box(0.72 * s, 0.7 * s, 0.42 * s, def.color, 0, 0.85 * s, 0));
-  group.add(box(0.5 * s, 0.46 * s, 0.46 * s, def.color, 0, 1.42 * s, 0));
-  group.add(box(0.09 * s, 0.1 * s, 0.06 * s, 0xfff6c0, -0.12 * s, 1.48 * s, 0.24 * s, 0xffaa00));
-  group.add(box(0.09 * s, 0.1 * s, 0.06 * s, 0xfff6c0, 0.12 * s, 1.48 * s, 0.24 * s, 0xffaa00));
-  return group;
-}
-
-function buildKingBody() {
-  const group = new THREE.Group();
-  // Legs, a layered torso with a burning core, shoulders and arms, a horned head and a crown.
-  group.add(box(0.8, 2.2, 0.8, 0x2a1020, -0.6, 1.1, 0));
-  group.add(box(0.8, 2.2, 0.8, 0x2a1020, 0.6, 1.1, 0));
-  group.add(box(2.2, 0.7, 1.5, 0xb01840, 0, 2.4, 0, 0x5a0020));
-  group.add(box(2.6, 1.5, 1.6, 0xff4f8b, 0, 3.5, 0, 0x5a0020));
-  group.add(box(1.9, 0.5, 1.3, 0xffd166, 0, 4.35, 0, 0x8a5a00));
-  group.add(box(1.1, 1.1, 0.35, 0x57e6d8, 0, 3.5, 0.85, 0x1a8a80));
-  group.add(box(0.7, 2.0, 0.7, 0x2a1020, -1.6, 3.2, 0));
-  group.add(box(0.7, 2.0, 0.7, 0x2a1020, 1.6, 3.2, 0));
-  group.add(box(0.9, 0.9, 0.9, 0xff4f8b, -1.6, 2.0, 0.2, 0x5a0020));
-  group.add(box(0.9, 0.9, 0.9, 0xff4f8b, 1.6, 2.0, 0.2, 0x5a0020));
-  group.add(box(1.4, 1.2, 1.3, 0x2a1020, 0, 5.2, 0));
-  group.add(box(0.30, 0.26, 0.12, 0xffe066, -0.34, 5.3, 0.66, 0xff9900));
-  group.add(box(0.30, 0.26, 0.12, 0xffe066, 0.34, 5.3, 0.66, 0xff9900));
-  // A crown of three gold shards, and two horns.
-  group.add(box(0.22, 1.0, 0.22, 0xffd166, -0.62, 6.3, 0, 0x8a5a00));
-  group.add(box(0.22, 1.0, 0.22, 0xffd166, 0.62, 6.3, 0, 0x8a5a00));
-  group.add(box(0.5, 0.55, 0.5, 0xffd166, 0, 6.5, 0, 0x8a5a00));
-  group.add(box(0.45, 0.45, 0.45, 0x57e6d8, 0, 7.15, 0, 0x1a8a80));
-  for (let i = 0; i < 4; i += 1) {
-    const shard = box(0.34, 0.34, 0.34, i % 2 ? 0xffd166 : 0x57e6d8, (i - 1.5) * 1.1, 4.9 + (i % 2) * 0.35, -0.95, 0x6a4a00);
-    group.add(shard);
+/** The silhouette of each kind of creature. Returns a THREE.Group. */
+function buildBody(THREE, kind, color, scale = 1) {
+  const g = new THREE.Group();
+  const dark = '#1d2030';
+  const glow = new THREE.MeshBasicMaterial({ color: '#ffe9a8' });
+  if (kind === 'riftling' || kind === 'zombie') {
+    part(THREE, g, 0.5, 0.72, 0.34, color, 0, 0.36, 0);
+    part(THREE, g, 0.44, 0.42, 0.4, color, 0, 0.98, 0);
+    part(THREE, g, 0.16, 0.16, 0.08, '#0f1420', -0.1, 1.02, 0.21);
+    part(THREE, g, 0.16, 0.16, 0.08, '#0f1420', 0.1, 1.02, 0.21);
+    part(THREE, g, 0.14, 0.62, 0.14, color, -0.32, 0.4, 0, 'armL');
+    part(THREE, g, 0.14, 0.62, 0.14, color, 0.32, 0.4, 0, 'armR');
+    part(THREE, g, 0.16, 0.58, 0.16, color, -0.14, -0.18, 0);
+    part(THREE, g, 0.16, 0.58, 0.16, color, 0.14, -0.18, 0);
+  } else if (kind === 'alien') {
+    part(THREE, g, 0.56, 0.5, 0.36, color, 0, 0.38, 0);
+    part(THREE, g, 0.66, 0.46, 0.5, color, 0, 0.86, 0);
+    part(THREE, g, 0.18, 0.24, 0.1, dark, -0.16, 0.9, 0.26);
+    part(THREE, g, 0.18, 0.24, 0.1, dark, 0.16, 0.9, 0.26);
+    part(THREE, g, 0.08, 0.08, 0.04, '#eaffb0', -0.16, 0.9, 0.32);
+    part(THREE, g, 0.08, 0.08, 0.04, '#eaffb0', 0.16, 0.9, 0.32);
+    part(THREE, g, 0.1, 0.56, 0.1, color, -0.4, 0.3, 0);
+    part(THREE, g, 0.1, 0.56, 0.1, color, 0.4, 0.3, 0);
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.05, 6, 18), new THREE.MeshBasicMaterial({ color: '#baffd0' }));
+    halo.rotation.x = Math.PI / 2;
+    halo.position.y = 1.22;
+    g.add(halo);
+    g.userData.halo = halo;
+  } else if (kind === 'shade' || kind === 'wraith') {
+    const body = part(THREE, g, 0.52, 0.9, 0.4, '#2a1d4a', 0, 0.5, 0);
+    body.material.transparent = true;
+    body.material.opacity = 0.82;
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.06), glow);
+    eyeL.position.set(-0.13, 0.66, 0.22);
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.13;
+    g.add(eyeL, eyeR);
+    part(THREE, g, 0.7, 0.14, 0.7, '#3a2a66', 0, 1.02, 0);
+  } else if (kind === 'pirate') {
+    part(THREE, g, 0.5, 0.7, 0.34, '#d8cbb2', 0, 0.42, 0);
+    part(THREE, g, 0.46, 0.4, 0.4, '#d8cbb2', 0, 1.02, 0);
+    part(THREE, g, 0.68, 0.12, 0.68, '#7a2f3a', 0, 1.24, 0);
+    part(THREE, g, 0.1, 0.1, 0.06, '#0f1420', -0.11, 1.04, 0.22);
+    part(THREE, g, 0.1, 0.1, 0.06, '#0f1420', 0.11, 1.04, 0.22);
+    part(THREE, g, 0.46, 0.1, 0.1, '#e8b04a', -0.46, 0.66, 0);
+  } else if (kind === 'dragon') {
+    const body = part(THREE, g, 0.9, 0.7, 1.5, color, 0, 0.5, 0);
+    body.name = 'body';
+    part(THREE, g, 0.6, 0.55, 0.7, color, 0, 0.62, -1.0, 'head');
+    part(THREE, g, 0.5, 0.18, 0.5, '#3a1218', 0, 0.4, -1.35, 'jaw');
+    part(THREE, g, 0.14, 0.14, 0.14, '#ffe066', -0.2, 0.78, -1.28);
+    part(THREE, g, 0.14, 0.14, 0.14, '#ffe066', 0.2, 0.78, -1.28);
+    const wingL = part(THREE, g, 1.7, 0.08, 0.9, color, -0.95, 0.78, 0.2, 'wingL');
+    const wingR = part(THREE, g, 1.7, 0.08, 0.9, color, 0.95, 0.78, 0.2, 'wingR');
+    wingL.rotation.z = 0.25;
+    wingR.rotation.z = -0.25;
+    part(THREE, g, 0.3, 0.3, 1.2, color, 0, 0.5, 1.3, 'tail');
+    part(THREE, g, 0.16, 0.3, 0.16, color, -0.32, 0.05, -0.5);
+    part(THREE, g, 0.16, 0.3, 0.16, color, 0.32, 0.05, -0.5);
+    g.userData.wings = [wingL, wingR];
+    g.userData.tail = g.children.find((c) => c.name === 'tail');
+  } else if (kind === 'giant') {
+    part(THREE, g, 1.6, 2.2, 1.1, color, 0, 1.2, 0);
+    part(THREE, g, 1.1, 1.0, 1.0, color, 0, 2.75, 0);
+    part(THREE, g, 0.18, 0.18, 0.1, '#ffdd66', -0.25, 2.85, 0.5);
+    part(THREE, g, 0.18, 0.18, 0.1, '#ffdd66', 0.25, 2.85, 0.5);
+    part(THREE, g, 0.4, 1.8, 0.4, color, -1.05, 1.3, 0, 'armL');
+    part(THREE, g, 0.4, 1.8, 0.4, color, 1.05, 1.3, 0, 'armR');
+    part(THREE, g, 0.45, 1.4, 0.5, color, -0.45, 0.2, 0);
+    part(THREE, g, 0.45, 1.4, 0.5, color, 0.45, 0.2, 0);
+  } else if (kind === 'titan') {
+    part(THREE, g, 2.2, 2.6, 1.4, '#2a1d4a', 0, 1.5, 0);
+    part(THREE, g, 1.5, 1.3, 1.2, '#3c2a68', 0, 3.2, 0);
+    part(THREE, g, 0.3, 0.2, 0.1, '#c084fc', -0.35, 3.3, 0.62);
+    part(THREE, g, 0.3, 0.2, 0.1, '#c084fc', 0.35, 3.3, 0.62);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.1, 0.16, 8, 30), new THREE.MeshBasicMaterial({ color: '#9d7bff' }));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 1.7;
+    g.add(ring);
+    g.userData.halo = ring;
+  } else if (kind === 'golem') {
+    part(THREE, g, 1.8, 2.0, 1.3, color, 0, 1.2, 0);
+    part(THREE, g, 1.2, 0.9, 1.0, '#8a7a5a', 0, 2.5, 0);
+    part(THREE, g, 0.55, 1.6, 0.55, color, -1.2, 1.2, 0);
+    part(THREE, g, 0.55, 1.6, 0.55, color, 1.2, 1.2, 0);
+    part(THREE, g, 0.2, 0.2, 0.1, '#57e6d8', -0.25, 2.6, 0.5);
+    part(THREE, g, 0.2, 0.2, 0.1, '#57e6d8', 0.25, 2.6, 0.5);
+    part(THREE, g, 0.8, 0.4, 0.8, '#57e6d8', 0, 2.9, 0);
+  } else if (kind === 'serpent') {
+    const body = part(THREE, g, 0.9, 0.9, 0.9, color, 0, 1, 0);
+    body.name = 'body';
+    for (let i = 1; i <= 6; i += 1) {
+      part(THREE, g, 0.75 - i * 0.07, 0.75 - i * 0.07, 0.75, i % 2 ? '#5fb6e8' : color, 0, 1, i * 0.9, 'seg');
+    }
+    part(THREE, g, 0.8, 0.7, 0.8, color, 0, 1.15, -0.8, 'head');
+    part(THREE, g, 0.14, 0.14, 0.1, '#eaffb0', -0.2, 1.25, -1.18);
+    part(THREE, g, 0.14, 0.14, 0.1, '#eaffb0', 0.2, 1.25, -1.18);
+  } else if (kind === 'beast') {
+    part(THREE, g, 1.2, 0.9, 1.9, color, 0, 0.7, 0);
+    part(THREE, g, 0.8, 0.7, 0.8, color, 0, 0.9, -1.1);
+    part(THREE, g, 0.18, 0.12, 0.08, '#c084fc', -0.2, 1.0, -1.46);
+    part(THREE, g, 0.18, 0.12, 0.08, '#c084fc', 0.2, 1.0, -1.46);
+    part(THREE, g, 0.25, 0.8, 0.25, color, -0.45, 0.1, -0.6);
+    part(THREE, g, 0.25, 0.8, 0.25, color, 0.45, 0.1, -0.6);
+    part(THREE, g, 0.25, 0.8, 0.25, color, -0.45, 0.1, 0.6);
+    part(THREE, g, 0.25, 0.8, 0.25, color, 0.45, 0.1, 0.6);
+    part(THREE, g, 0.25, 0.9, 0.25, color, -0.5, 1.0, -1.1, 'earL');
+    part(THREE, g, 0.25, 0.9, 0.25, color, 0.5, 1.0, -1.1, 'earR');
+  } else if (kind === 'king') {
+    part(THREE, g, 1.5, 2.1, 1.0, '#2a1030', 0, 1.2, 0);
+    part(THREE, g, 1.0, 1.0, 0.9, color, 0, 2.7, 0);
+    part(THREE, g, 0.2, 0.16, 0.1, '#ffe066', -0.22, 2.8, 0.47);
+    part(THREE, g, 0.2, 0.16, 0.1, '#ffe066', 0.22, 2.8, 0.47);
+    part(THREE, g, 1.5, 0.22, 1.0, '#ffd166', 0, 3.35, 0);
+    for (let i = -2; i <= 2; i += 1) part(THREE, g, 0.14, 0.4 + Math.abs(i) * -0.08, 0.14, '#ffd166', i * 0.28, 3.6, 0);
+    const wingL = part(THREE, g, 2.4, 0.1, 1.4, '#7a2f8a', -1.4, 2.2, 0.3, 'wingL');
+    const wingR = part(THREE, g, 2.4, 0.1, 1.4, '#7a2f8a', 1.4, 2.2, 0.3, 'wingR');
+    wingL.rotation.z = 0.4;
+    wingR.rotation.z = -0.4;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.12, 8, 32), new THREE.MeshBasicMaterial({ color: '#ff4dd2' }));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 1.9;
+    g.add(ring);
+    g.userData.halo = ring;
+    g.userData.wings = [wingL, wingR];
+  } else if (kind === 'companion') {
+    part(THREE, g, 0.5, 0.7, 0.3, color, 0, 0.45, 0);
+    part(THREE, g, 0.44, 0.4, 0.4, '#e8c9a0', 0, 1.02, 0);
+    part(THREE, g, 0.12, 0.5, 0.12, color, -0.32, 0.45, 0);
+    part(THREE, g, 0.12, 0.5, 0.12, color, 0.32, 0.45, 0);
+    part(THREE, g, 0.14, 0.5, 0.14, '#33405a', -0.13, -0.06, 0);
+    part(THREE, g, 0.14, 0.5, 0.14, '#33405a', 0.13, -0.06, 0);
+    part(THREE, g, 0.46, 0.1, 0.46, '#ffd166', 0, 1.3, 0);
+  } else {
+    part(THREE, g, 0.5, 0.9, 0.4, color, 0, 0.45, 0);
   }
-  return group;
+  g.scale.setScalar(scale);
+  return g;
 }
 
+/** One living thing. */
+export class Entity {
+  constructor(kind, pos, opts = {}) {
+    this.id = nextId++;
+    this.kind = kind;
+    this.pos = { x: pos.x, y: pos.y, z: pos.z };
+    this.vel = { x: 0, y: 0, z: 0 };
+    this.maxHp = opts.hp ?? 60;
+    this.hp = this.maxHp;
+    this.speed = opts.speed ?? 2.2;
+    this.damage = opts.damage ?? 8;
+    this.radius = opts.radius ?? 0.7;
+    this.flying = opts.flying ?? false;
+    this.hostile = opts.hostile ?? true;
+    this.color = opts.color ?? '#8fe36b';
+    this.scale = opts.scale ?? 1;
+    this.attackEvery = opts.attackEvery ?? 1.2;
+    this.attackTimer = 0.6 + Math.random();
+    this.drop = opts.drop ?? null;
+    this.boss = opts.boss ?? null;
+    this.name = opts.name ?? kind;
+    this.age = 0;
+    this.mesh = null;
+    this.dead = false;
+    this.phase = 1;
+    this.hoverPhase = Math.random() * Math.PI * 2;
+  }
+}
+
+/** All creatures in the dimension, with their render meshes. */
 export class Entities {
-  constructor(view) {
-    this.view = view;
-    this.world = null;
+  constructor(THREE, world, scene) {
+    this.THREE = THREE;
+    this.world = world;
+    this.scene = scene;
     this.list = [];
     this.projectiles = [];
-    this.pickups = [];
-    this.group = new THREE.Group();
-    view.scene.add(this.group);
-    this.boss = null;
-  }
-
-  setWorld(world) {
-    this.clear();
-    this.world = world;
+    this.companions = [];
+    this.game = null;
   }
 
   clear() {
-    for (const entity of this.list) this.group.remove(entity.mesh);
-    for (const p of this.projectiles) this.group.remove(p.mesh);
-    for (const p of this.pickups) this.group.remove(p.mesh);
+    for (const e of this.list) this.scene.remove(e.mesh);
+    for (const p of this.projectiles) this.scene.remove(p.mesh);
     this.list = [];
     this.projectiles = [];
-    this.pickups = [];
-    this.boss = null;
-    this.group.clear();
+    this.companions = [];
   }
 
-  spawn(kind, x, y, z, opts = {}) {
-    const def = MOBS[kind];
-    const isKing = kind === 'king';
-    const mesh = isKing ? buildKingBody() : buildBody(def);
-    if (kind === 'bot') {
-      const label = this.view.makeLabel(opts.name ?? 'BOT', '#74e6ff', 0.95);
-      label.position.set(0, 1.5, 0);
-      mesh.add(label);
-      const halo = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.06, 6, 16), new THREE.MeshBasicMaterial({ color: 0x74e6ff }));
-      halo.rotation.x = Math.PI / 2;
-      halo.position.y = 1.9;
-      mesh.add(halo);
+  alive() {
+    return this.list.filter((e) => !e.dead);
+  }
+
+  count(kind) {
+    return this.list.filter((e) => !e.dead && e.kind === kind).length;
+  }
+
+  hostiles() {
+    return this.list.filter((e) => !e.dead && e.hostile);
+  }
+
+  spawn(kind, pos, opts = {}) {
+    const entity = new Entity(kind, pos, opts);
+    const body = buildBody(this.THREE, kind, entity.color, entity.scale);
+    const group = new this.THREE.Group();
+    group.add(body);
+    if (opts.label) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 48;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(10,10,20,0.65)';
+      ctx.fillRect(0, 6, 256, 34);
+      ctx.fillStyle = '#ffe9a8';
+      ctx.font = 'bold 22px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(opts.label, 128, 32);
+      const texture = new this.THREE.CanvasTexture(canvas);
+      const sprite = new this.THREE.Sprite(new this.THREE.SpriteMaterial({ map: texture, depthTest: false }));
+      sprite.scale.set(2.6, 0.5, 1);
+      sprite.position.y = 2.4 * entity.scale;
+      group.add(sprite);
     }
-    mesh.position.set(x, y, z);
-    this.group.add(mesh);
-    const entity = {
-      kind, def, mesh,
-      pos: new THREE.Vector3(x, y, z),
-      vel: new THREE.Vector3(),
-      hp: opts.hp ?? def.hp,
-      maxHp: opts.hp ?? def.hp,
-      hostile: kind !== 'bot',
-      alive: true,
-      attackTimer: 0,
-      hurtFlash: 0,
-      name: opts.name ?? def.name,
-      phase: 0,
-      wanderAngle: Math.random() * Math.PI * 2,
-      isBoss: isKing,
-      label: opts.name ?? def.name,
-    };
-    if (isKing) {
-      this.boss = entity;
-      entity.note = 'He is awake. Every crater is his.';
-    }
+    group.position.set(pos.x, pos.y, pos.z);
+    this.scene.add(group);
+    entity.mesh = group;
+    entity.body = body;
     this.list.push(entity);
+    if (kind === 'companion') this.companions.push(entity);
     return entity;
   }
 
-  spawnProjectile(origin, direction, { speed = 26, dmg = 20, color = 0xffb347, life = 2.6, fromPlayer = true, radius = 0.18 } = {}) {
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 8, 6), new THREE.MeshBasicMaterial({ color, toneMapped: false }));
-    mesh.position.copy(origin);
-    this.group.add(mesh);
-    this.projectiles.push({ mesh, pos: origin.clone(), vel: direction.clone().multiplyScalar(speed), life, dmg, fromPlayer });
+  /** A boss from config.BOSSES, or the raid giant. */
+  spawnBoss(id, pos) {
+    const def = BOSSES.find((b) => b.id === id);
+    const isKing = id === 'king';
+    const boss = this.spawn(isKing ? 'king' : def?.style ?? 'giant', pos, {
+      hp: def?.hp ?? 380,
+      color: def?.color ?? '#ff4d6d',
+      scale: def?.scale ?? 1.6,
+      speed: id === 'king' ? 1.6 : 1.2,
+      damage: isKing ? 22 : 14,
+      flying: id === 'serpent' || id === 'dragon' || id === 'void' || id === 'king',
+      radius: 1.9,
+      boss: def ? { ...def } : { id: 'giant', name: 'RIFT GIANT', hp: 380, color: '#ff4d6d', bounty: 400 },
+      label: def?.name ?? 'RIFT GIANT',
+      attackEvery: 3,
+    });
+    boss.maxHp = def?.hp ?? 380;
+    boss.hp = boss.maxHp;
+    return boss;
   }
 
-  spawnPickup(id, x, y, z, count = 1) {
-    const color = BLOCKS[id]?.color ?? '#ffd166';
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.32), new THREE.MeshBasicMaterial({ color, toneMapped: false }));
-    mesh.position.set(x, y, z);
-    mesh.userData.baseY = y;
-    this.group.add(mesh);
-    this.pickups.push({ mesh, id, count, life: 40, bob: Math.random() * 6 });
+  /** A hostile humanoid or flyer with the defaults for its kind. */
+  spawnMob(kind, pos) {
+    const defaults = {
+      riftling: { hp: 45, speed: 2.4, damage: 7, color: '#6fd35a', scale: 1 },
+      zombie: { hp: 60, speed: 1.9, damage: 9, color: '#7fbf5a', scale: 1.1 },
+      alien: { hp: 50, speed: 3.1, damage: 8, color: '#7dff9e', flying: true, scale: 1.05 },
+      shade: { hp: 55, speed: 3.4, damage: 10, color: '#7b5cff', flying: true, scale: 1.1 },
+      pirate: { hp: 65, speed: 2.5, damage: 9, color: '#d8cbb2', scale: 1.05 },
+      fusion: { hp: 90, speed: 2.8, damage: 12, color: '#ff8ad4', scale: 1.2 },
+    }[kind] ?? {};
+    return this.spawn(kind, pos, { ...defaults, hostile: true, drop: BLOCK.CRYSTAL });
   }
 
-  remove(entity) {
-    entity.alive = false;
-    this.group.remove(entity.mesh);
-    if (this.boss === entity) this.boss = null;
-  }
-
-  hurt(entity, amount, fromPlayer = true) {
-    if (!entity.alive) return false;
+  /** Damage an entity; true when this blow kills it. */
+  hurt(entity, amount) {
+    if (!entity || entity.dead) return false;
     entity.hp -= amount;
-    entity.hurtFlash = 0.16;
     if (entity.hp <= 0) {
-      entity.alive = false;
-      this.group.remove(entity.mesh);
-      if (this.boss === entity) this.boss = null;
+      entity.dead = true;
+      this.scene.remove(entity.mesh);
       return true;
     }
-    if (fromPlayer && entity.hostile) entity.attackTimer = Math.max(entity.attackTimer, 0.2);
     return false;
   }
 
-  /** The nearest hostile the player is facing within range, or null. */
-  targetInFront(player, range = 3.8) {
-    const eye = player.eye;
-    const look = player.look();
+  /** The nearest living hostile to a point, or null. */
+  nearestHostile(pos, maxDistance = 30) {
     let best = null;
-    let bestDist = range;
-    for (const entity of this.list) {
-      if (!entity.alive || !entity.hostile) continue;
-      const centre = new THREE.Vector3(entity.pos.x, entity.pos.y + entity.def.size * 0.9, entity.pos.z);
-      const to = centre.clone().sub(eye);
-      const dist = to.length();
-      if (dist > range + entity.def.size) continue;
-      const dot = to.normalize().dot(look);
-      if (dot < 0.55) continue;
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = entity;
-      }
-    }
-    return best;
-  }
-
-  update(dt, player, game) {
-    if (!this.world) return;
-    for (const entity of this.list) {
-      if (!entity.alive) continue;
-      entity.attackTimer = Math.max(0, entity.attackTimer - dt);
-      entity.hurtFlash = Math.max(0, entity.hurtFlash - dt);
-      const target = entity.hostile ? player.pos : this.nearestEnemy(entity);
-      const distTarget = target ? entity.pos.distanceTo(target) : 999;
-      const def = entity.def;
-      if (entity.hostile && distTarget < def.aggro) {
-        this.chase(entity, player.pos, dt, game);
-        if (distTarget < 2.0 + def.size && entity.attackTimer <= 0) {
-          entity.attackTimer = entity.isBoss ? 1.15 : 1.3;
-          player.damage(def.dmg, entity.kind);
-          if (entity.isBoss) {
-            this.projectileFan(entity, player, game, 5);
-            game.audio.play('boss');
-          } else {
-            game.audio.play('hit');
-          }
-          game.onPlayerHurt(def.dmg);
-        }
-      } else if (entity.kind === 'bot' && !entity.trialBot && target && distTarget < 16) {
-        this.chase(entity, target.pos, dt, game);
-        if (distTarget < 2.4 && entity.attackTimer <= 0) {
-          entity.attackTimer = 0.9;
-          this.hurt(target, def.dmg);
-          game.audio.play('hit');
-          game.view.spawnBurst(target.pos.x, target.pos.y + 1, target.pos.z, '#9fffc0', 6, 3);
-        }
-      } else if (entity.kind === 'bot' && !entity.trialBot) {
-        entity.wanderAngle += (Math.random() - 0.5) * dt * 2;
-        const home = player.pos;
-        if (entity.pos.distanceTo(home) > 7) {
-          this.chase(entity, home, dt, game);
-        } else {
-          const wx = Math.cos(entity.wanderAngle) * 0.6;
-          const wz = Math.sin(entity.wanderAngle) * 0.6;
-          this.move(entity, wx, wz, dt, entity.def.speed * 0.35);
-        }
-      }
-      if (entity.isBoss) this.bossPhase(entity, player, game, dt);
-      this.physics(entity, dt);
-      if (entity.hp > 0 && entity.hurtFlash > 0) {
-        entity.mesh.scale.setScalar(1 + entity.hurtFlash * 0.6);
-      } else {
-        entity.mesh.scale.setScalar(1);
-      }
-      entity.mesh.position.copy(entity.pos);
-      if (entity.hostile) {
-        entity.mesh.rotation.y = Math.atan2(player.pos.x - entity.pos.x, player.pos.z - entity.pos.z);
-      } else if (!entity.trialBot) {
-        entity.mesh.rotation.y = Math.atan2(player.pos.x - entity.pos.x, player.pos.z - entity.pos.z);
-      }
-    }
-
-    // Projectiles
-    for (let i = this.projectiles.length - 1; i >= 0; i -= 1) {
-      const p = this.projectiles[i];
-      p.life -= dt;
-      p.pos.addScaledVector(p.vel, dt);
-      p.mesh.position.copy(p.pos);
-      let dead = p.life <= 0;
-      if (this.world.isSolid(Math.floor(p.pos.x), Math.floor(p.pos.y), Math.floor(p.pos.z))) {
-        dead = true;
-        this.view.spawnBurst(p.pos.x, p.pos.y, p.pos.z, '#ffb347', 7, 3);
-      }
-      if (!dead) {
-        if (p.fromPlayer) {
-          for (const entity of this.list) {
-            if (!entity.alive || !entity.hostile) continue;
-            if (p.pos.distanceTo(new THREE.Vector3(entity.pos.x, entity.pos.y + 1, entity.pos.z)) < 1 + entity.def.size) {
-              this.hurt(entity, p.dmg);
-              this.view.spawnBurst(p.pos.x, p.pos.y, p.pos.z, '#ffd166', 9, 4);
-              dead = true;
-              break;
-            }
-          }
-        } else if (p.pos.distanceTo(player.eye) < 1.1) {
-          player.damage(p.dmg, 'chaos');
-          game.onPlayerHurt(p.dmg);
-          dead = true;
-        }
-      }
-      if (dead) {
-        this.group.remove(p.mesh);
-        this.projectiles.splice(i, 1);
-      }
-    }
-
-    // Pickups drift to the player.
-    for (let i = this.pickups.length - 1; i >= 0; i -= 1) {
-      const item = this.pickups[i];
-      item.life -= dt;
-      item.bob += dt * 3;
-      item.mesh.position.y = (item.mesh.userData.baseY ?? 0) + Math.sin(item.bob) * 0.18;
-      item.mesh.rotation.y += dt * 2;
-      const toPlayer = player.eye.clone().sub(item.mesh.position);
-      if (toPlayer.length() < 2.6) {
-        item.mesh.position.addScaledVector(toPlayer.normalize(), dt * 7);
-      }
-      if (toPlayer.length() < 1.2) {
-        game.collectPickup(item.id, item.count);
-        this.group.remove(item.mesh);
-        this.pickups.splice(i, 1);
-        continue;
-      }
-      if (item.life <= 0) {
-        this.group.remove(item.mesh);
-        this.pickups.splice(i, 1);
-      }
-    }
-  }
-
-  nearestEnemy(bot) {
-    let best = null;
-    let bestD = 18;
-    for (const other of this.list) {
-      if (!other.alive || !other.hostile) continue;
-      const d = other.pos.distanceTo(bot.pos);
+    let bestD = maxDistance;
+    for (const e of this.hostiles()) {
+      const d = Math.hypot(e.pos.x - pos.x, e.pos.y - pos.y, e.pos.z - pos.z);
       if (d < bestD) {
         bestD = d;
-        best = other;
+        best = e;
       }
     }
     return best;
   }
 
-  move(entity, dx, dz, dt, speed) {
-    const len = Math.hypot(dx, dz) || 1;
-    const vx = (dx / len) * speed * dt;
-    const vz = (dz / len) * speed * dt;
-    const feetY = Math.floor(entity.pos.y);
-    const tryMove = (nx, nz) => {
-      const testY = Math.floor(entity.pos.y);
-      if (!this.world.isSolid(Math.floor(nx), testY, Math.floor(nz)) &&
-          !this.world.isSolid(Math.floor(nx), testY + 1, Math.floor(nz))) {
-        entity.pos.x = nx;
-        entity.pos.z = nz;
-        return true;
-      }
-      if (!this.world.isSolid(Math.floor(nx), testY + 1, Math.floor(nz)) &&
-          !this.world.isSolid(Math.floor(nx), testY + 2, Math.floor(nz))) {
-        entity.pos.x = nx;
-        entity.pos.z = nz;
-        entity.pos.y += 1;
-        return true;
-      }
-      return false;
-    };
-    if (!tryMove(entity.pos.x + vx, entity.pos.z + vz)) {
-      // Slide along the blocked axis.
-      if (!tryMove(entity.pos.x + vx, entity.pos.z)) tryMove(entity.pos.x, entity.pos.z + vz);
-    }
-    void feetY;
+  /** A projectile that homes on the player's current position. */
+  shoot(from, to, color = '#ff8a3d', damage = 9, speed = 11) {
+    const mesh = new this.THREE.Mesh(
+      new this.THREE.SphereGeometry(0.22, 8, 6),
+      new this.THREE.MeshBasicMaterial({ color }),
+    );
+    mesh.position.set(from.x, from.y, from.z);
+    this.scene.add(mesh);
+    const dir = { x: to.x - from.x, y: to.y - from.y, z: to.z - from.z };
+    const len = Math.hypot(dir.x, dir.y, dir.z) || 1;
+    this.projectiles.push({
+      mesh,
+      pos: { ...from },
+      vel: { x: (dir.x / len) * speed, y: (dir.y / len) * speed, z: (dir.z / len) * speed },
+      damage,
+      life: 2.6,
+    });
   }
 
-  chase(entity, target, dt, game) {
-    const dx = target.x - entity.pos.x;
-    const dz = target.z - entity.pos.z;
+  /** Follow the player and swing, or hover and shoot. */
+  chase(entity, player, dt, game) {
+    const dx = player.pos.x - entity.pos.x;
+    const dz = player.pos.z - entity.pos.z;
+    const dy = player.pos.y + 1 - entity.pos.y;
     const dist = Math.hypot(dx, dz);
-    if (dist < 1.1) return;
-    if (entity.def.fly) {
-      entity.pos.y += (target.y + 1 - entity.pos.y) * Math.min(1, dt * 2);
-    }
-    this.move(entity, dx, dz, dt, entity.def.speed);
-    if (Math.random() < dt * 0.8 && !entity.def.fly) {
-      game.audio.play('step');
-    }
-  }
-
-  physics(entity, dt) {
-    if (entity.def.fly && !entity.isBoss) return;
-    const below = this.world.get(Math.floor(entity.pos.x), Math.floor(entity.pos.y - 0.1), Math.floor(entity.pos.z));
-    if (!BLOCKS[below].solid) {
-      entity.pos.y -= 9 * dt;
-    } else {
-      entity.pos.y = Math.floor(entity.pos.y) + 1;
-    }
-  }
-
-  bossPhase(entity, player, game, dt) {
-    const frac = entity.hp / entity.maxHp;
-    if (frac < 0.66 && entity.phase === 0) {
-      entity.phase = 1;
-      entity.note = 'He calls the riftlings.';
-      for (let i = 0; i < 3; i += 1) {
-        const a = (i / 3) * Math.PI * 2;
-        this.spawn('riftling', entity.pos.x + Math.cos(a) * 3, entity.pos.y + 1, entity.pos.z + Math.sin(a) * 3);
+    if (!entity.flying) {
+      if (dist > 1.35) {
+        const nx = entity.pos.x + (dx / dist) * entity.speed * dt;
+        const nz = entity.pos.z + (dz / dist) * entity.speed * dt;
+        const surface = this.world.surfaceY(Math.floor(nx), Math.floor(nz)) + 1.02;
+        if (Math.abs(surface - entity.pos.y) < 2.4) {
+          entity.pos.x = nx;
+          entity.pos.z = nz;
+          entity.pos.y = surface;
+        }
       }
-      game.audio.play('chaos');
-      game.hud.toast('The Chaos King splits the ground — riftlings pour out.', 'chaos');
+      entity.attackTimer -= dt;
+      if (dist < 1.9 && Math.abs(dy) < 2 && entity.attackTimer <= 0) {
+        entity.attackTimer = entity.attackEvery;
+        game.hurtPlayer(entity.damage, entity.name);
+      }
+    } else {
+      entity.hoverPhase += dt * 2;
+      const targetY = player.pos.y + 2.4 + Math.sin(entity.hoverPhase) * 0.6;
+      const ax = dx / (dist || 1);
+      const az = dz / (dist || 1);
+      entity.pos.x += ax * entity.speed * dt;
+      entity.pos.z += az * entity.speed * dt;
+      entity.pos.y += clamp(targetY - entity.pos.y, -3, 3) * dt;
+      entity.attackTimer -= dt;
+      if (dist < 17 && entity.attackTimer <= 0) {
+        entity.attackTimer = entity.attackEvery;
+        const from = { x: entity.pos.x, y: entity.pos.y + 0.9, z: entity.pos.z };
+        this.shoot(from, { x: player.pos.x, y: player.pos.y + 1, z: player.pos.z }, entity.color, entity.damage);
+      }
     }
-    if (frac < 0.33 && entity.phase === 1) {
-      entity.phase = 2;
-      entity.note = 'Enraged. The sky answers him.';
-      game.chaos.summonMeteors(player.pos, 6, true);
-      game.audio.play('chaos');
-      game.hud.toast('The Chaos King is enraged!', 'chaos');
-    }
-    if (entity.phase >= 1) {
-      entity.mesh.position.y = entity.pos.y + Math.sin(performance.now() * 0.002) * 0.05;
-      void dt;
-      void player;
-    }
+    if (!entity.flying && entity.pos.y < -4) entity.pos.y = this.world.surfaceY(entity.pos.x | 0, entity.pos.z | 0) + 1;
   }
 
-  projectileFan(entity, player, game, count) {
-    const origin = new THREE.Vector3(entity.pos.x, entity.pos.y + 4, entity.pos.z);
-    const base = player.eye.clone().sub(origin).normalize();
-    for (let i = 0; i < count; i += 1) {
-      const angle = (i - (count - 1) / 2) * 0.16;
-      const dir = base.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-      this.spawnProjectile(origin, dir, { speed: 14, dmg: 12, color: 0xff4f8b, fromPlayer: false, life: 4 });
+  /** The boss pattern: move, then hand its special to the game. */
+  bossTurn(entity, player, dt, game) {
+    const dx = player.pos.x - entity.pos.x;
+    const dz = player.pos.z - entity.pos.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    entity.attackTimer -= dt;
+    const keep = entity.boss.attack === 'quake' ? 2.5 : 6;
+    let drive = dist > keep ? 1 : -0.4;
+    if (entity.kind === 'serpent') drive = 1;
+    const nx = entity.pos.x + (dx / dist) * entity.speed * drive * dt;
+    const nz = entity.pos.z + (dz / dist) * entity.speed * drive * dt;
+    if (entity.flying) {
+      entity.hoverPhase += dt * 1.6;
+      const targetY = player.pos.y + 4.5 + Math.sin(entity.hoverPhase) * 1.4;
+      entity.pos.x = nx;
+      entity.pos.z = nz;
+      entity.pos.y += clamp(targetY - entity.pos.y, -4, 4) * dt;
+    } else {
+      const surface = this.world.surfaceY(Math.floor(nx), Math.floor(nz)) + 1.4;
+      if (Math.abs(surface - entity.pos.y) < 3) {
+        entity.pos.x = nx;
+        entity.pos.z = nz;
+        entity.pos.y += (surface - entity.pos.y) * Math.min(1, dt * 4);
+      }
     }
-    void game;
+    if (entity.attackTimer <= 0) {
+      entity.attackTimer = entity.attackEvery;
+      game.bossSpecial(entity);
+    }
+    if (entity.maxHp && entity.hp < entity.maxHp * 0.5) entity.phase = 2;
+    if (entity.maxHp && entity.hp < entity.maxHp * 0.22) entity.phase = 3;
   }
 
-  countHostile() {
-    return this.list.filter((e) => e.alive && e.hostile).length;
+  /** Advance all creatures, projectiles and idle animations. */
+  update(dt, player, game) {
+    for (const entity of this.list) {
+      if (entity.dead) continue;
+      entity.age += dt;
+      if (entity.boss) this.bossTurn(entity, player, dt, game);
+      else if (entity.hostile) this.chase(entity, player, dt, game);
+      else {
+        // A friendly BOT wanders a little around its camp spot.
+        entity.hoverPhase += dt * 0.7;
+        entity.pos.x += Math.sin(entity.age * 0.5 + entity.id) * dt * 0.4;
+        entity.pos.z += Math.cos(entity.age * 0.4 + entity.id) * dt * 0.4;
+      }
+      if (!entity.flying) {
+        const ground = this.world.surfaceY(Math.floor(entity.pos.x), Math.floor(entity.pos.z)) + 1.02;
+        if (entity.pos.y < ground) entity.pos.y += Math.min(ground - entity.pos.y, dt * 8);
+      }
+      entity.mesh.position.set(entity.pos.x, entity.pos.y, entity.pos.z);
+      const face = Math.atan2(player.pos.x - entity.pos.x, player.pos.z - entity.pos.z);
+      entity.mesh.rotation.y = entity.hostile ? face : entity.mesh.rotation.y;
+      const bob = Math.sin(entity.age * (entity.flying ? 4 : 7)) * 0.07;
+      entity.mesh.position.y += bob;
+      const wings = entity.body?.userData.wings;
+      if (wings) {
+        const flap = Math.sin(entity.age * 9) * 0.55;
+        wings[0].rotation.z = 0.25 + flap;
+        wings[1].rotation.z = -0.25 - flap;
+      }
+      const halo = entity.body?.userData.halo;
+      if (halo) halo.rotation.z += dt * 1.4;
+      const armL = entity.body?.children.find((c) => c.name === 'armL');
+      if (armL) armL.rotation.x = Math.sin(entity.age * 8) * 0.5;
+    }
+    this.list = this.list.filter((e) => !e.dead);
+
+    for (const p of this.projectiles) {
+      p.life -= dt;
+      p.pos.x += p.vel.x * dt;
+      p.pos.y += p.vel.y * dt;
+      p.pos.z += p.vel.z * dt;
+      p.mesh.position.set(p.pos.x, p.pos.y, p.pos.z);
+      const dx = p.pos.x - player.pos.x;
+      const dy = p.pos.y - (player.pos.y + 0.9);
+      const dz = p.pos.z - player.pos.z;
+      if (Math.hypot(dx, dy, dz) < 0.9) {
+        game.hurtPlayer(p.damage, 'a chaos bolt');
+        p.life = 0;
+      }
+    }
+    for (const p of this.projectiles) {
+      if (p.life <= 0) this.scene.remove(p.mesh);
+    }
+    this.projectiles = this.projectiles.filter((p) => p.life > 0);
   }
 }

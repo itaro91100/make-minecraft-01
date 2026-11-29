@@ -1,942 +1,1009 @@
-// The game itself: holds the world, the player, the chaos director, the trials, the HUD and the save.
-// One frame walks the controls, steps the simulation in fixed slices and paints the view; the modes
-// title / play / paused / dead / victory / trial decide what runs and what the screens show.
+// BLOCKVERSE: Chaos Dimension — the conductor. It owns the world, the player, creatures,
+// the chaos director, trials, the HUD and the save, and runs the one game loop's update.
+
 import { THREE } from './three.js';
-import { AudioKit } from './audio.js';
-import { CLASS_DAMAGE, DAY_LENGTH, BLOCK, BLOCKS, PLAYER, RECIPES, REGIONS, SAVE_KEY, TRIALS } from './config.js';
-import { ChaosDirector } from './chaos.js';
-import { Entities } from './entities.js';
-import { Hud } from './hud.js';
-import { Input } from './input.js';
-import { Trials } from './minigames.js';
+import { WORLD, BLOCK, BLOCKS, BOSSES, BIOMES, CLASS_DAMAGE, CLASSES, DAY_LENGTH, PLAYER } from './config.js';
+import { World } from './world.js';
+import { Renderer } from './render.js';
 import { Player } from './player.js';
 import { Progress } from './progress.js';
-import { View } from './render.js';
-import { World } from './world.js';
+import { Entities } from './entities.js';
+import { Chaos } from './chaos.js';
+import { Trials } from './minigames.js';
+import { Hud } from './hud.js';
+import { Input } from './input.js';
+import { Audio } from './audio.js';
+import { pick, clamp } from './rng.js';
 
-const WEATHER_FX = {
-  'fireflies drift': 'fireflies', 'soft rain': 'rain', 'dust devils': 'clear',
-  'blistering heat': 'clear', 'snowfall': 'snow', 'bitter wind': 'snow',
-  'ash fall': 'ash', 'heat shimmer': 'ash', 'high wind': 'clear', 'cloud drift': 'clear',
-  'dripping stone': 'clear', 'crystal hum': 'fireflies', 'still air': 'clear', 'clear skies': 'clear',
-};
-
-const today = () => new Date().toISOString().slice(0, 10);
+const { sx: SX, sy: SY, sz: SZ, chunk: CHUNK } = WORLD;
 
 export class Game {
-  constructor(canvas, seed, { ignoreSave = false } = {}) {
-    this.ignoreSave = ignoreSave;
+  constructor(canvas, seed, opts = {}) {
+    this.seed = seed >>> 0;
+    this.ignoreSave = opts.ignoreSave ?? false;
     this.canvas = canvas;
-    this.view = new View(canvas);
-    this.hud = new Hud();
-    this.audio = new AudioKit();
-    this.progress = new Progress();
-    this.input = new Input(canvas);
-    this.seed = seed;
-    this.world = new World(seed);
-    this.player = new Player(this.world);
-    this.entities = new Entities(this.view);
-    this.entities.setWorld(this.world);
-    this.chaos = new ChaosDirector(this.view, this.entities, this.hud, this.audio);
-    this.chaos.attach(this.world, this.player, this);
-    this.trials = new Trials(this);
-    this.timeOfDay = 0.32;
-    this.day = 1;
     this.mode = 'title';
-    this.tick = 0;
-    this.mining = { x: 0, y: 0, z: 0, progress: 0, active: false, lastSound: 0 };
-    this.region = 'forest';
-    this.weather = 'clear';
-    this.shake = 0;
-    this.saveTimer = 0;
-    this.session = null;
-    this.screens = null;
-    this.showcaseBuilt = false;
-    this.bossWarned = false;
-    this.player.yaw = Math.PI * 0.25;
-    this.loadOrBuild();
-  }
-
-  setScreens(screens) {
-    this.screens = screens;
-  }
-
-  // ------------------------------------------------------------- world ----
-
-  loadOrBuild() {
-    const saved = this.ignoreSave ? null : this.readSave();
-    if (saved && saved.seed === this.seed) {
-      this.applySave(saved);
-      this.hud.toast(`Welcome back — day ${this.day}, level ${this.progress.level}.`, 'gold');
-    } else {
-      this.player.spawn(this.world);
-      this.ensureShowcase();
-    }
-    this.view.setWorld(this.world);
-    this.progress.rollDaily(today());
-    this.region = this.world.regionAt(this.player.pos.x, this.player.pos.y, this.player.pos.z);
-    this.warmMobs();
-  }
-
-  ensureShowcase() {
-    if (this.showcaseBuilt) return;
-    this.showcaseBuilt = true;
-    const cx = Math.floor(this.world.spawn.x);
-    const cz = Math.floor(this.world.spawn.z);
-    const gy = this.world.columnTop(cx, cz) + 1;
-    const put = (x, y, z, id) => this.world.set(x, y, z, id);
-    // A small camp so the first view already has something built: plank deck, brick arch, lamps.
-    for (let dx = -3; dx <= 3; dx += 1) {
-      for (let dz = -3; dz <= 3; dz += 1) put(cx + dx, gy - 1, cz + dz, BLOCK.PLANK);
-    }
-    for (const [dx, dz] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) {
-      for (let y = 0; y < 4; y += 1) put(cx + dx, gy + y, cz + dz, BLOCK.BRICK);
-      put(cx + dx, gy + 4, cz + dz, BLOCK.GOLD);
-      put(cx + dx, gy + 5, cz + dz, BLOCK.GLOWSTONE);
-    }
-    for (let dx = -3; dx <= 3; dx += 1) {
-      put(cx + dx, gy + 4, cz - 3, BLOCK.BRICK);
-      put(cx + dx, gy + 4, cz + 3, BLOCK.BRICK);
-    }
-    for (let dz = -3; dz <= 3; dz += 1) {
-      put(cx - 3, gy + 4, cz + dz, BLOCK.BRICK);
-      put(cx + 3, gy + 4, cz + dz, BLOCK.BRICK);
-    }
-    // A lookout stair and a short bridge east, to show placed blocks from the start.
-    for (let i = 0; i < 6; i += 1) put(cx + 5 + i, gy + i, cz + 1, BLOCK.PLANK);
-    for (let i = 0; i < 8; i += 1) put(cx + 11 + i, gy + 5, cz + 1, i % 3 === 0 ? BLOCK.GLOWSTONE : BLOCK.PLANK);
-  }
-
-  warmMobs() {
-    const spawn = this.world.spawn;
-    const y = this.world.columnTop(Math.floor(spawn.x) + 3, Math.floor(spawn.z) + 2) + 1;
-    this.entities.spawn('bot', spawn.x + 3.5, y, spawn.z + 2.5, { name: 'BOT Sprig' });
-  }
-
-  newWorld(seed = Math.floor(Math.random() * 4294967296)) {
-    this.seed = seed;
-    this.world = new World(seed);
-    this.player = new Player(this.world);
-    this.entities.setWorld(this.world);
-    this.chaos.reset();
-    this.chaos.attach(this.world, this.player, this);
-    this.trials.stop();
-    this.view.setWorld(this.world);
-    this.ensureShowcase();
-    this.timeOfDay = 0.32;
+    this.elapsed = 0;
     this.day = 1;
-    this.warmMobs();
-    this.region = 'forest';
-    this.save();
+    this.timeOfDay = 0.28;
+    this.player = new Player();
+    this.progress = new Progress();
+    this.audio = new Audio();
+    this.input = new Input(canvas);
+    this.hud = new Hud();
+    this.world = new World(this.seed);
+    this.renderer = new Renderer(canvas, this.world);
+    this.renderer.buildWorld();
+    this.entities = new Entities(THREE, this.world, this.renderer.scene);
+    this.chaos = new Chaos(this);
+    this.trials = new Trials(this);
+    this.craters = new Set();
+    this.pickups = [];
+    this.portals = [];
+    this.tide = -Infinity;
+    this.darkness = 0;
+    this.frozen = false;
+    this.gravity = 1;
+    this.boss = null;
+    this.mineTarget = null;
+    this.mineProgress = 0;
+    this.placeCooldown = 0;
+    this.attackCooldown = 0;
+    this.abilityCooldown = 0;
+    this.autoSave = 0;
+    this.weather = 'clear';
+    this.campCenter = { x: SX >> 1, y: 28, z: SZ >> 1 };
+    this.state = {};
+    this.ui = null;
+    this.wasDead = false;
+
+    const save = this.ignoreSave ? null : Progress.load();
+    if (save && this.progress.applySave(save)) {
+      if (save.edits) this.world.applyEdits(save.edits);
+      this.day = save.day ?? 1;
+      this.timeOfDay = save.timeOfDay ?? 0.28;
+      this.renderer.buildWorld();
+    }
+    this.spawn = { x: this.campCenter.x + 2.5, y: 30, z: this.campCenter.z + 8.5 };
+    this.player.spawnAt(this.spawn.x, this.spawn.y, this.spawn.z, Math.PI);
+    this.buildCamp();
+    this.spawnCompanions();
+    this.renderer.cinematic = { center: { x: this.campCenter.x, y: this.campCenter.y + 2, z: this.campCenter.z }, radius: 18, height: 9 };
+    this.renderer.setSky(BIOMES[0], 0.9);
   }
 
-  // -------------------------------------------------------------- modes ---
-
-  setMode(mode) {
-    this.mode = mode;
-    document.body.dataset.mode = mode;
-    document.getElementById('hud').style.display = mode === 'play' || mode === 'trial' || mode === 'paused' ? '' : 'none';
-    if (this.screens) this.screens.sync();
+  setUi(ui) {
+    this.ui = ui;
   }
 
-  startPlay() {
-    this.audio.ensure();
-    this.audio.startMusic(this.region);
-    const bonus = this.progress.claimLogin(today());
-    this.progress.rollDaily(today());
-    if (bonus) this.hud.toast(`Daily login reward: +${bonus} XP`, 'gold');
-    this.setMode('play');
+  /** Start playing from the title screen. */
+  start() {
+    this.audio.init();
+    this.mode = 'play';
+    this.renderer.cinematic = null;
+    this.player.spawnAt(this.spawn.x, this.spawn.y, this.spawn.z, Math.PI);
+    this.player.health = PLAYER.maxHealth;
+    this.audio.setMood('calm');
+    this.hud.toast('The dimension is listening. Build, mine, survive.', 'good');
+    this.hud.announce('BLOCKVERSE: CHAOS DIMENSION', 'The world mutates while you play. Press TAB for the codex.', '#57e6d8');
     this.input.requestLock();
-    this.hud.toast('Mine with LMB, build with RMB. Chaos is coming.', '');
-    this.updateHud();
+    this.ui?.sync();
+  }
+
+  /** Fresh progress and a freshly grown world. */
+  newGame() {
+    Progress.clearSave();
+    this.progress = new Progress();
+    this.seed = Math.floor(Math.random() * 4294967296);
+    this.world = new World(this.seed);
+    this.renderer.world = this.world;
+    this.renderer.clearObjects();
+    this.renderer.buildWorld();
+    this.entities.clear();
+    this.entities.world = this.world;
+    this.pickups = [];
+    this.portals = [];
+    this.chaos.reset();
+    this.trials.abort();
+    this.day = 1;
+    this.timeOfDay = 0.28;
+    this.player.spawnAt(this.spawn.x, this.spawn.y, this.spawn.z, Math.PI);
+    this.buildCamp();
+    this.spawnCompanions();
+    this.mode = 'play';
+    this.renderer.cinematic = null;
+    this.hud.clear();
+    this.hud.toast('A new dimension grows around you.', 'good');
+    this.ui?.sync();
   }
 
   pause() {
     if (this.mode !== 'play' && this.mode !== 'trial') return;
-    this.setMode('paused');
+    this.savedMode = this.mode;
+    this.mode = 'paused';
     this.input.releaseLock();
-    this.save();
+    this.ui?.sync();
   }
 
   resume() {
     if (this.mode !== 'paused') return;
-    this.setMode(this.session ? 'trial' : 'play');
+    this.mode = this.savedMode ?? 'play';
     this.input.requestLock();
+    this.ui?.sync();
   }
 
   showCodex() {
-    if (!['play', 'paused'].includes(this.mode)) return;
-    this.previousMode = this.mode;
-    this.setMode('codex');
+    if (this.mode !== 'play') return;
+    this.savedMode = this.mode;
+    this.mode = 'codex';
     this.input.releaseLock();
-    if (this.screens) this.screens.showCodex();
+    this.ui?.sync();
   }
 
   hideCodex() {
     if (this.mode !== 'codex') return;
-    this.setMode(this.previousMode === 'paused' ? 'paused' : 'play');
-    if (this.screens) this.screens.hidePanels();
-    if (this.mode === 'play') this.input.requestLock();
+    this.mode = this.savedMode ?? 'play';
+    this.input.requestLock();
+    this.ui?.sync();
   }
 
   showTrials() {
-    this.previousMode = this.mode;
-    this.setMode('trials');
+    if (this.mode === 'trial') return;
+    this.savedMode = this.mode === 'title' ? 'play' : this.mode;
+    if (this.mode === 'title') this.start();
+    this.mode = 'trials';
     this.input.releaseLock();
-    if (this.screens) this.screens.showTrials();
+    this.ui?.sync();
   }
 
   hideTrials() {
     if (this.mode !== 'trials') return;
-    this.setMode(this.previousMode === 'paused' ? 'paused' : 'play');
-    if (this.screens) this.screens.hidePanels();
-    if (this.mode === 'play') this.input.requestLock();
-  }
-
-  die() {
-    if (this.mode === 'dead') return;
-    this.progress.stats.deaths += 1;
-    this.setMode('dead');
-    this.input.releaseLock();
-    this.audio.play('die');
-    if (this.screens) this.screens.showDead(this.progress);
-  }
-
-  respawn() {
-    this.player.spawn(this.world);
-    this.player.dead = false;
-    this.entities.clear();
-    this.warmMobs();
-    this.chaos.stop();
-    this.setMode('play');
+    this.mode = this.savedMode ?? 'play';
     this.input.requestLock();
-    this.updateHud();
-    this.hud.toast('You rise again at the camp.', '');
+    this.ui?.sync();
   }
 
-  // --------------------------------------------------------------- saves --
+  closePanels() {
+    if (this.mode === 'codex') this.hideCodex();
+    else if (this.mode === 'trials') this.hideTrials();
+    else if (this.mode === 'paused') this.resume();
+  }
 
-  readSave() {
-    try {
-      const raw = window.localStorage.getItem(SAVE_KEY);
-      if (!raw) return null;
-      return JSON.parse(raw);
-    } catch {
-      return null;
+  goTitle() {
+    this.save();
+    this.mode = 'title';
+    this.input.releaseLock();
+    this.renderer.cinematic = { center: { x: this.campCenter.x, y: this.campCenter.y + 2, z: this.campCenter.z }, radius: 18, height: 9 };
+    this.ui?.sync();
+  }
+
+  /** Save now, reporting success through a toast when asked. */
+  save(announce = false) {
+    const ok = this.progress.save(this.world.serializeEdits());
+    if (announce) this.hud.toast(ok ? 'World saved.' : 'Could not save (storage is off).', ok ? 'good' : 'warn');
+    return ok;
+  }
+
+  saveSummary() {
+    const data = Progress.load();
+    if (!data) return null;
+    return { level: data.level ?? 1, score: data.score ?? 0, bosses: (data.bosses ?? []).length };
+  }
+
+  activeMission() {
+    return this.progress.missions.find((m) => !m.done) ?? this.progress.missions[0];
+  }
+
+  activeMissionText() {
+    const mission = this.activeMission();
+    const def = this.progress.missions.length ? mission : null;
+    return def ? `${def.progress}/${def.goal}` : 'explore';
+  }
+
+  clockText() {
+    const hour = (6 + this.timeOfDay * 24) % 24;
+    const h = Math.floor(hour);
+    const m = Math.floor((hour - h) * 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+
+  daylight() {
+    const hour = (6 + this.timeOfDay * 24) % 24;
+    return clamp(Math.sin(((hour - 5) / 24) * Math.PI * 2) * 0.6 + 0.45, 0.05, 1);
+  }
+
+  weatherLine() {
+    const biome = this.world.biome(this.player.pos.x, this.player.pos.z);
+    return `${biome.weather} · ${this.weather === 'clear' ? 'clear' : this.weather}`;
+  }
+
+  bossEntity() {
+    return this.entities.list.find((e) => e.boss && !e.dead) ?? null;
+  }
+
+  /** One frame of the game. */
+  frame(dt) {
+    this.elapsed += dt;
+    if (this.mode === 'play') {
+      this.updateWorld(dt);
+      this.updatePlay(dt);
+    } else if (this.mode === 'trial') {
+      this.player.update(dt, this.input, this.world, { gravityDir: 1, tide: -Infinity });
+      this.entities.update(dt, this.player, this);
+      this.trials.update(dt);
+      this.updatePickups(dt);
     }
+    const light = this.daylight();
+    const biome = this.world.biome(this.player.pos.x, this.player.pos.z);
+    this.renderer.setSky(biome, light, this.darkness);
+    this.renderer.setWeather(this.weather);
+    this.hud.update(this);
+    this.renderer.update(dt, this.player, {
+      tide: this.tide,
+      darkness: this.darkness,
+    });
+    if (this.mode === 'title' && this.renderer.cinematic) this.renderer.cinematic.center = { x: this.campCenter.x, y: this.campCenter.y + 2, z: this.campCenter.z };
   }
 
-  applySave(saved) {
-    if (!saved) return;
-    this.timeOfDay = saved.timeOfDay ?? 0.32;
-    this.day = saved.day ?? 1;
-    this.progress.load(saved.progress);
-    this.world.applySave(saved.world ?? {});
-    this.player.pos.set(saved.player?.x ?? this.world.spawn.x, saved.player?.y ?? this.world.spawn.y, saved.player?.z ?? this.world.spawn.z);
-    this.player.yaw = saved.player?.yaw ?? 0;
-    this.player.pitch = saved.player?.pitch ?? 0;
-    this.player.health = saved.player?.health ?? PLAYER.maxHealth;
-    this.player.hunger = saved.player?.hunger ?? PLAYER.maxHunger;
-    this.player.spawnPoint.set(this.world.spawn.x, this.world.spawn.y, this.world.spawn.z);
-    this.showcaseBuilt = true;
-  }
-
-  save() {
-    try {
-      const payload = {
-        seed: this.seed,
-        timeOfDay: this.timeOfDay,
-        day: this.day,
-        player: {
-          x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z,
-          yaw: this.player.yaw, pitch: this.player.pitch,
-          health: this.player.health, hunger: this.player.hunger,
-        },
-        world: this.world.serialize(),
-        progress: this.progress.serialize(),
-      };
-      window.localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
-      this.savedAt = performance.now();
-    } catch {
-      // Storage can be off; the world then lasts this visit only.
-    }
-  }
-
-  // ---------------------------------------------------------------- frame --
-
-  frame(dt, input) {
-    this.tick += dt;
-    if (this.mode === 'title') {
-      this.updateTitleCamera(dt);
-      this.view.updateSky(0.30, 'forest');
-      this.view.stepParticles(dt);
-      this.view.updateClouds(dt);
-      this.view.flushDirty();
-      this.view.render();
-      return;
-    }
-
-    if (this.mode === 'play' || this.mode === 'trial') {
-      this.stepPlay(dt, input);
-    }
-
-    this.view.updateSky(this.timeOfDay, this.region);
-    this.view.flushDirty();
-    this.view.stepParticles(dt);
-    this.view.stepWeather(dt, this.player.pos);
-    this.view.updateClouds(dt);
-    this.updateCamera(dt);
-    this.view.render();
-  }
-
-  updateTitleCamera(dt) {
-    const t = this.tick * 0.05;
-    const spawn = this.world.spawn;
-    // A slow three-quarter orbit above the camp, high enough to clear the canopy but below the isles.
-    const angle = 0.9 + Math.sin(t) * 0.18;
-    const r = 27;
-    this.view.camera.position.set(
-      spawn.x + Math.cos(angle) * r,
-      spawn.y + 21 + Math.sin(t * 0.7) * 0.8,
-      spawn.z + Math.sin(angle) * r,
-    );
-    this.view.camera.lookAt(spawn.x, spawn.y + 3, spawn.z);
-    this.view.setWeather('fireflies');
-    this.view.stepWeather(dt, this.view.camera.position);
-  }
-
-  updateCamera(dt) {
-    const cam = this.view.camera;
-    cam.rotation.order = 'YXZ';
-    cam.rotation.set(this.player.pitch, this.player.yaw, 0);
-    cam.position.copy(this.player.eye);
-    if (this.shake > 0) {
-      this.shake = Math.max(0, this.shake - dt * 3);
-      cam.position.x += (Math.random() - 0.5) * this.shake * 0.4;
-      cam.position.y += (Math.random() - 0.5) * this.shake * 0.4;
-      cam.rotation.z = (Math.random() - 0.5) * this.shake * 0.05;
-    } else {
-      cam.rotation.z = 0;
-    }
-  }
-
-  stepPlay(dt, input) {
-    const look = input.takeLook();
-    if (look.x || look.y) this.player.applyLook(look.x, look.y);
-
-    const intent = input.intent();
-    this.player.update(dt, intent, this.world);
-
+  updateWorld(dt) {
     this.timeOfDay += dt / DAY_LENGTH;
-    this.progress.cooldown = Math.max(0, this.progress.cooldown - dt);
     if (this.timeOfDay >= 1) {
       this.timeOfDay -= 1;
       this.day += 1;
-      this.hud.toast(`Day ${this.day} dawns.`, 'gold');
     }
+    const biome = this.world.biome(this.player.pos.x, this.player.pos.z);
+    this.weather = biome.weather;
+    this.progress.visitBiome(this.world.biomeIndex(this.player.pos.x, this.player.pos.z));
+  }
 
-    if (this.mode === 'play') {
-      this.entities.update(dt, this.player, this);
-      this.chaos.update(dt, this.player);
-    } else {
-      this.entities.update(dt, this.player, this);
-      this.trials.update(dt);
-    }
-
-    this.handleInteraction(dt, input);
-    this.checkRegion();
-    this.updateWeather();
-    this.updateHud();
-    this.checkDeath();
-
-    this.saveTimer += dt;
-    if (this.saveTimer > 20) {
-      this.saveTimer = 0;
+  updatePlay(dt) {
+    this.updateWorld(dt);
+    this.progress.playSeconds += dt;
+    this.player.update(dt, this.input, this.world, {
+      gravityDir: this.gravity,
+      frozen: false,
+      tide: this.tide,
+    });
+    if (!this.frozen) this.entities.update(dt, this.player, this);
+    this.handleInput(dt);
+    this.updatePickups(dt);
+    this.updateBoss();
+    this.chaos.update(dt);
+    this.abilityCooldown = Math.max(0, this.abilityCooldown - dt);
+    this.placeCooldown = Math.max(0, this.placeCooldown - dt);
+    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    this.autoSave += dt;
+    if (this.autoSave > 25) {
+      this.autoSave = 0;
       this.save();
     }
-  }
-
-  handleInteraction(dt, input) {
-    if (this.mode !== 'play' && this.mode !== 'trial') return;
-    if (this.mode === 'trial' && !this.trials.active) return;
-    const hit = this.world.raycast(this.player.eye, this.player.look(), PLAYER.reach);
-    this.view.setFocus(hit, Boolean(hit));
-    this.aimed = hit;
-
-    const wheel = input.takeWheel();
-    if (wheel) this.cycleSlot(wheel);
-    for (let i = 0; i < 9; i += 1) {
-      if (input.wasPressed(`Digit${i + 1}`)) {
-        this.progress.slot = i;
-        const id = this.progress.hotbar[i];
-        this.hud.showSlotName(id ? BLOCKS[id].name : 'Empty slot');
-      }
-    }
-    if (input.wasPressed('KeyE')) this.useAbility();
-
-    const enemy = this.entities.targetInFront(this.player, 3.9);
-    if (input.takeLeftPress()) {
-      if (enemy) this.meleeAttack(enemy);
-      else if (hit) {
-        this.mining.active = true;
-        this.mining.progress = 0;
-      }
-    }
-
-    if (input.left && hit && !enemy) {
-      this.mineTick(dt, hit);
-    } else if (this.mining.active) {
-      this.mining.active = false;
-      this.mining.progress = 0;
-    }
-    if (input.takeRightPress() && hit) this.placeBlock(hit);
-  }
-
-  cycleSlot(direction) {
-    if (!direction) return;
-    this.progress.slot = (this.progress.slot + (direction > 0 ? 1 : -1) + 9) % 9;
-    const id = this.progress.hotbar[this.progress.slot];
-    this.hud.showSlotName(id ? BLOCKS[id].name : 'Empty slot');
-  }
-
-  mineTick(dt, hit) {
-    const block = BLOCKS[hit.id];
-    if (!block || block.unbreakable) {
-      if (block?.unbreakable) this.hud.toast(`${block.name} cannot be broken.`, 'bad');
-      return;
-    }
-    if (!this.mining.active || hit.x !== this.mining.x || hit.y !== this.mining.y || hit.z !== this.mining.z) {
-      this.mining.active = true;
-      this.mining.progress = 0;
-      this.mining.x = hit.x;
-      this.mining.y = hit.y;
-      this.mining.z = hit.z;
-    }
-    this.mining.progress += dt / Math.max(0.12, block.hard * 1.35);
-    if (this.tick - this.mining.lastSound > 0.2) {
-      this.mining.lastSound = this.tick;
-      this.audio.play('dig');
-      this.view.spawnBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, block.color, 2, 1.6);
-    }
-    if (this.mining.progress >= 1) {
-      this.breakBlock(hit);
-      this.mining.progress = 0;
-      this.mining.active = false;
-    }
-  }
-
-  breakBlock(hit) {
-    const block = BLOCKS[hit.id];
-    this.world.set(hit.x, hit.y, hit.z, BLOCK.AIR);
-    this.view.spawnBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, block.color, 12, 4);
-    this.audio.play('break');
-    this.shake = Math.min(1.2, this.shake + 0.12);
-    let drop = hit.id;
-    if (hit.id === BLOCK.GRASS) drop = BLOCK.DIRT;
-    if (hit.id === BLOCK.LEAVES && Math.random() < 0.5) drop = null;
-    if (drop) this.progress.addItem(drop, 1);
-    if (hit.id === BLOCK.CRYSTAL) this.progress.bump('crystals');
-    if (hit.id === BLOCK.GOLD) this.progress.bump('gold');
-    if (hit.id === BLOCK.CACHE) {
-      this.progress.addItem(BLOCK.GOLD, 2);
-      this.progress.addItem(BLOCK.STARMETAL, 1);
-      this.audio.play('cache');
-    }
-    this.progress.bump('mined');
-    this.progress.addXp(2);
-    this.chaos.onBlockMined(hit.id, hit.x, hit.y, hit.z);
-    this.afterProgress();
-  }
-
-  placeBlock(hit) {
-    const id = this.progress.selectedBlock();
-    if (!id) {
-      this.hud.toast('Nothing selected. Mine blocks to fill the hotbar.', 'bad');
-      return;
-    }
-    if (this.progress.count(id) <= 0) {
-      this.hud.toast(`Out of ${BLOCKS[id].name}.`, 'bad');
-      return;
-    }
-    const x = hit.x + hit.nx;
-    const y = hit.y + hit.ny;
-    const z = hit.z + hit.nz;
-    const current = this.world.get(x, y, z);
-    if (current !== BLOCK.AIR && !BLOCKS[current].fluid) return;
-    if (this.player.overlapsBlock(x, y, z)) return;
-    this.world.set(x, y, z, id);
-    this.progress.addItem(id, -1);
-    this.progress.bump('placed');
-    this.progress.addXp(1);
-    this.audio.play('place');
-    this.view.spawnBurst(x + 0.5, y + 0.5, z + 0.5, BLOCKS[id].color, 4, 1.6);
-    this.afterProgress();
-  }
-
-  meleeAttack(entity) {
-    const def = this.progress.classDef();
-    const damage = CLASS_DAMAGE[def.id] ?? 18;
-    this.audio.play('hit');
-    entity.hurtFlash = 0.18;
-    if (this.entities.hurt(entity, damage)) this.onMobKilled(entity);
-    else this.view.spawnBurst(entity.pos.x, entity.pos.y + 1.2, entity.pos.z, '#ffd166', 6, 3);
-    this.progress.addXp(1);
-  }
-
-  useAbility() {
-    const def = this.progress.classDef();
-    if (this.progress.cooldown > 0) {
-      this.hud.toast(`${def.ability} recharging (${this.progress.cooldown.toFixed(1)}s).`, 'bad');
-      return;
-    }
-    if (this.player.stamina < def.cost) {
-      this.hud.toast('Not enough stamina.', 'bad');
-      return;
-    }
-    this.player.stamina -= def.cost;
-    this.progress.cooldown = def.cooldown;
-    this.audio.play('ability');
-    const eye = this.player.eye;
-    const look = this.player.look();
-    if (def.id === 'warrior') {
-      this.view.spawnBurst(this.player.pos.x, this.player.pos.y + 0.3, this.player.pos.z, '#ff8a6a', 26, 8);
-      this.shake = 1.4;
-      for (const entity of this.entities.list) {
-        if (!entity.alive || !entity.hostile) continue;
-        if (entity.pos.distanceTo(this.player.pos) < 5.5) {
-          if (this.entities.hurt(entity, 46)) this.onMobKilled(entity);
-          entity.pos.y += 0.8;
-        }
-      }
-    } else if (def.id === 'mage') {
-      this.entities.spawnProjectile(eye, look, { speed: 34, dmg: 55, color: 0xff8a3d, life: 3 });
-    } else if (def.id === 'archer') {
-      for (let i = -2; i <= 2; i += 1) {
-        const dir = look.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), i * 0.075);
-        this.entities.spawnProjectile(eye, dir, { speed: 42, dmg: 20, color: 0xc9f36b, life: 2.4 });
-      }
-    } else if (def.id === 'engineer') {
-      const forward = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
-      const base = this.player.pos.clone().addScaledVector(forward, 2.6);
-      for (let dx = -1; dx <= 1; dx += 1) {
-        for (let dy = 0; dy <= 1; dy += 1) {
-          const x = Math.floor(base.x + Math.cos(this.player.yaw) * dx);
-          const y = Math.floor(this.player.pos.y + dy);
-          const z = Math.floor(base.z - Math.sin(this.player.yaw) * dx);
-          if (this.world.get(x, y, z) === BLOCK.AIR) this.world.set(x, y, z, BLOCK.BRICK);
-        }
-      }
-    } else {
-      this.player.vel.x += look.x * 16;
-      this.player.vel.z += look.z * 16;
-      this.player.vel.y = Math.max(this.player.vel.y, 4.5);
-      this.player.glideTimer = 3;
-    }
-    this.hud.toast(`${def.ability}!`, 'gold');
-  }
-
-  onMobKilled(entity) {
-    this.audio.play(entity.isBoss ? 'boss' : 'coin');
-    this.view.spawnBurst(entity.pos.x, entity.pos.y + 1, entity.pos.z, `#${entity.def.color.toString(16).padStart(6, '0')}`, 20, 6);
-    this.progress.bump('kills');
-    this.progress.addXp(entity.def.xp);
-    if (this.trials.active && entity.trial) this.trials.active.score += 1;
-    for (const [id, n] of entity.def.drops ?? []) {
-      this.entities.spawnPickup(id, entity.pos.x, entity.pos.y + 1.4, entity.pos.z, n);
-    }
-    this.chaos.onKill();
-    if (entity.isBoss) {
-      this.progress.stats.bosses += 1;
-      this.progress.addXp(500);
-      this.entities.boss = null;
-      this.hud.setBoss(null);
-      this.audio.play('win');
-      this.setMode('victory');
-      this.input.releaseLock();
-      if (this.screens) this.screens.showVictory();
-      this.save();
-    }
-    this.afterProgress();
-  }
-
-  craft(recipeId) {
-    const recipe = RECIPES.find((r) => r.id === recipeId);
-    if (!recipe) return false;
-    const can = Object.entries(recipe.need).every(([id, n]) => this.progress.count(Number(id)) >= n);
-    if (!can) {
-      this.hud.toast('Not enough blocks for that recipe.', 'bad');
-      return false;
-    }
-    for (const [id, n] of Object.entries(recipe.need)) this.progress.takeItem(Number(id), n);
-    this.progress.addItem(recipe.out.id, recipe.out.n);
-    this.progress.addXp(6);
-    this.audio.play('craft');
-    this.hud.toast(`Crafted ${recipe.name}`, 'gold');
-    this.afterProgress();
-    return true;
-  }
-
-  collectPickup(id, count) {
-    this.progress.addItem(id, count);
-    this.progress.addXp(4);
-    this.audio.play('coin');
-    this.chaos.onPickup(id);
-    this.hud.toast(`+${count} ${BLOCKS[id].name}`, 'gold');
-    this.afterProgress();
-  }
-
-  onPlayerHurt(amount) {
-    this.hud.flash();
-    this.audio.play('hurt');
-    this.shake = Math.min(1.6, this.shake + 0.5);
-    void amount;
-  }
-
-  onChaosComplete(event) {
-    this.progress.addXp(event.rewardXp);
-    this.progress.addItem(event.rewardItem.id, event.rewardItem.n);
-    this.progress.bump('events');
-    this.progress.stats.events = Math.max(this.progress.stats.events, 0);
-    this.hud.toast(`+${event.rewardXp} XP · ${BLOCKS[event.rewardItem.id].name} ×${event.rewardItem.n}`, 'gold');
-    this.afterProgress();
-  }
-
-  onChaosFinished(event, success) {
-    if (!success) return;
-    const boss = this.chaos.maybeSummonKing(this.player);
-    if (boss) {
-      this.hud.setBoss({ name: boss.name, hp: boss.hp, maxHp: boss.maxHp, note: boss.note });
-      this.bossWarned = true;
-    }
-  }
-
-  afterProgress() {
-    for (const achievement of this.progress.checkAchievements()) {
-      this.hud.toast(`ACHIEVEMENT — ${achievement.name}: ${achievement.desc}`, 'gold');
-      this.progress.addXp(25);
-      this.audio.play('level');
-    }
-    if (this.bossWarned === false && this.chaos.completed >= 3) this.bossWarned = true;
-    this.updateHud();
-  }
-
-  checkDeath() {
     if (this.player.health <= 0 && this.mode === 'play') this.die();
-    if (this.player.health <= 0 && this.mode === 'trial') this.trials.finish(false, 'You fell in the trial.');
   }
 
-  checkRegion() {
-    const region = this.world.regionAt(this.player.pos.x, this.player.pos.y, this.player.pos.z);
-    if (region !== this.region) {
-      this.region = region;
-      const info = REGIONS[region] ?? REGIONS.forest;
-      this.hud.toast(`Entering ${info.name}`, '');
-      this.audio.setRegion(region);
-      this.progress.visitRegion(region);
-      this.afterProgress();
+  /** Mining, placing, attacking and the ability key. */
+  handleInput(dt) {
+    const input = this.input;
+    const wheel = input.consumeWheel();
+    if (wheel) {
+      const count = this.progress.hotbar.length;
+      if (count) this.progress.selectSlot(Math.min(count - 1, this.progress.selected + wheel));
+      this.hud.lastHotbar = '';
+    }
+    for (let i = 1; i <= 9; i += 1) {
+      if (input.wasPressed(`Digit${i}`)) {
+        this.progress.selectSlot(i - 1);
+        this.hud.lastHotbar = '';
+      }
+    }
+
+    if (input.mouseDown(0)) {
+      const hit = this.player.raycast(this.world);
+      if (hit && !this.player.collidesAtBlock?.(hit)) {
+        if (!this.mineTarget || hit.x !== this.mineTarget.x || hit.y !== this.mineTarget.y || hit.z !== this.mineTarget.z) {
+          this.mineTarget = hit;
+          this.mineProgress = 0;
+        }
+        const def = BLOCKS[hit.id];
+        this.mineProgress += dt / Math.max(0.15, def.hard);
+        if (Math.random() < dt * 8) this.renderer.burst(hit.x + 0.5, hit.y + 0.6, hit.z + 0.5, def.color, 1, 1.2, 0.4);
+        if (this.mineProgress >= 1) {
+          this.breakBlock(hit);
+          this.mineTarget = null;
+          this.mineProgress = 0;
+        }
+      } else {
+        this.mineTarget = null;
+        this.mineProgress = 0;
+      }
+    } else {
+      this.mineTarget = null;
+      this.mineProgress = 0;
+    }
+
+    if (input.mousePressed(2) && this.placeCooldown <= 0) {
+      this.placeBlock();
+      this.placeCooldown = 0.18;
+    }
+
+    if (input.mousePressed(0)) this.melee();
+    if (input.wasPressed('KeyE') && this.abilityCooldown <= 0) this.useAbility();
+    if (input.wasPressed('KeyB')) this.trySummonBoss();
+    if (input.wasPressed('KeyM')) {
+      const muted = this.audio.toggleMute();
+      this.hud.toast(muted ? 'Sound muted.' : 'Sound on.');
+    }
+    if (input.wasPressed('KeyR') && this.mode === 'play') this.save(true);
+  }
+
+  /** Break a block, grant it and tell the chaos director. */
+  breakBlock(hit) {
+    const def = BLOCKS[hit.id];
+    if (def.unbreakable) {
+      this.hud.toast('Bedrock laughs at your pickaxe.', 'warn');
+      return;
+    }
+    this.world.set(hit.x, hit.y, hit.z, BLOCK.AIR);
+    this.renderer.rebuildAt(hit.x, hit.z);
+    const fromCrater = this.craters.has(`${hit.x},${hit.y},${hit.z}`);
+    this.craters.delete(`${hit.x},${hit.y},${hit.z}`);
+    this.progress.addBlock(hit.id, 1);
+    this.progress.tick('mined', 1);
+    this.progress.addScore(2 + Math.floor(def.hard));
+    if (hit.id === BLOCK.CRYSTAL) this.progress.tick('crystals', 1);
+    if (hit.id === BLOCK.GOLD) this.progress.tick('gold', 1);
+    if (hit.id === BLOCK.CACHE) this.openCache(hit);
+    this.audio.sfx('break');
+    this.renderer.burst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, def.color, 6, 2.2, 0.6);
+    this.chaos.notify('mine', { id: hit.id, x: hit.x, y: hit.y, z: hit.z, fromCrater });
+    this.trials.noteMine(hit.id, hit.x, hit.y, hit.z);
+    this.checkAchievements();
+  }
+
+  /** Open a treasure cache: gold, score and a little XP. */
+  openCache(hit) {
+    const blocks = [BLOCK.GOLD, BLOCK.CRYSTAL, BLOCK.STARMETAL, BLOCK.PLANK];
+    for (let i = 0; i < 3; i += 1) this.progress.addBlock(blocks[Math.floor(Math.random() * blocks.length)], 1 + Math.floor(Math.random() * 2));
+    this.progress.addScore(40);
+    this.progress.addXp(20);
+    this.audio.sfx('reward');
+    this.hud.toast('Chaos cache opened: gold, crystal and star-metal.', 'good');
+    this.renderer.burst(hit.x + 0.5, hit.y + 0.7, hit.z + 0.5, '#ffd166', 18, 3.2, 1);
+  }
+
+  placeBlock() {
+    const id = this.progress.selectedBlock();
+    if (!id) return;
+    if (this.progress.count(id) <= 0) {
+      this.hud.toast('Out of that block. Mine more.', 'warn');
+      return;
+    }
+    const hit = this.player.raycast(this.world);
+    const spot = this.player.placeSpot(this.world, hit);
+    if (!spot) return;
+    const near = Math.hypot(spot.x + 0.5 - this.player.pos.x, spot.z + 0.5 - this.player.pos.z);
+    if (near < 0.55 && spot.y < this.player.pos.y + PLAYER.height + 0.2) return;
+    this.world.set(spot.x, spot.y, spot.z, id);
+    this.renderer.rebuildAt(spot.x, spot.z);
+    this.progress.takeBlock(id, 1);
+    this.progress.tick('placed', 1);
+    this.progress.addScore(3);
+    this.audio.sfx('place');
+    this.chaos.notify('place', { id });
+  }
+
+  /** Swing at a nearby hostile. */
+  melee() {
+    if (this.attackCooldown > 0) return;
+    this.attackCooldown = 0.3;
+    const target = this.entities.nearestHostile(this.player.pos, PLAYER.reach);
+    if (!target) return;
+    const dir = this.player.forward();
+    const to = { x: target.pos.x - this.player.pos.x, y: target.pos.y + 0.8 - this.player.eyeY, z: target.pos.z - this.player.pos.z };
+    const len = Math.hypot(to.x, to.y, to.z) || 1;
+    const dot = (to.x / len) * dir.x + (to.y / len) * dir.y + (to.z / len) * dir.z;
+    if (dot < 0.55) return;
+    const dmg = CLASS_DAMAGE[this.progress.classId] ?? 20;
+    this.audio.sfx('mine');
+    this.renderer.burst(target.pos.x, target.pos.y + 0.9, target.pos.z, '#ffd166', 7, 2.4, 0.5);
+    if (this.entities.hurt(target, dmg)) this.onKill(target);
+  }
+
+  /** Class ability, paid for with stamina. */
+  useAbility() {
+    const klass = CLASSES.find((c) => c.id === this.progress.classId) ?? CLASSES[0];
+    if (this.player.stamina < klass.cost) {
+      this.hud.toast('Not enough stamina for that ability.', 'warn');
+      return;
+    }
+    this.player.stamina -= klass.cost;
+    this.abilityCooldown = klass.cooldown;
+    const dir = this.player.forward();
+    this.audio.sfx('kill');
+    if (klass.id === 'warrior') {
+      this.renderer.burst(this.player.pos.x, this.player.pos.y + 0.3, this.player.pos.z, '#ff8a6a', 26, 6, 0.9);
+      for (const e of this.entities.hostiles()) {
+        if (Math.hypot(e.pos.x - this.player.pos.x, e.pos.z - this.player.pos.z) < 5.5) {
+          if (this.entities.hurt(e, 45)) this.onKill(e);
+        }
+      }
+      this.shake(0.5);
+    } else if (klass.id === 'mage') {
+      const target = this.entities.nearestHostile(this.player.pos, 20);
+      if (target) {
+        this.renderer.burst(target.pos.x, target.pos.y + 1, target.pos.z, '#8fb3ff', 20, 5, 1);
+        if (this.entities.hurt(target, 60)) this.onKill(target);
+      }
+    } else if (klass.id === 'archer') {
+      const target = this.entities.nearestHostile(this.player.pos, 24);
+      if (target) {
+        for (let i = 0; i < 5; i += 1) this.entities.shoot(
+          { x: this.player.pos.x, y: this.player.eyeY, z: this.player.pos.z },
+          { x: target.pos.x + (Math.random() - 0.5) * 2, y: target.pos.y + 1, z: target.pos.z + (Math.random() - 0.5) * 2 },
+          '#c9f36b', 10, 26,
+        );
+      }
+    } else if (klass.id === 'engineer') {
+      for (let i = 0; i < 4; i += 1) {
+        const x = Math.round(this.player.pos.x + dir.x * 3);
+        const y = Math.round(this.player.pos.y + i);
+        const z = Math.round(this.player.pos.z + dir.z * 3);
+        this.world.set(x, y, z, BLOCK.BRICK);
+        this.renderer.rebuildAt(x, z);
+      }
+      this.renderer.burst(this.player.pos.x + dir.x * 2, this.player.pos.y + 1, this.player.pos.z + dir.z * 2, '#ffd166', 16, 4, 0.8);
+    } else if (klass.id === 'explorer') {
+      this.player.pos.x += dir.x * 3.5;
+      this.player.pos.z += dir.z * 3.5;
+      this.player.pos.y += 1.2;
+      this.player.gliding = 3;
+      this.renderer.burst(this.player.pos.x, this.player.pos.y + 1, this.player.pos.z, '#57e6d8', 18, 3, 0.7);
+    }
+    this.hud.toast(`${klass.ability}!`, 'good');
+  }
+
+  /** A creature died: drops, score, XP, director and trials all hear about it. */
+  onKill(entity) {
+    this.progress.stats.kills += 1;
+    this.progress.tick('kills', 1);
+    this.progress.addScore(entity.boss ? entity.boss.bounty ?? 400 : 25);
+    this.audio.sfx('kill');
+    this.renderer.burst(entity.pos.x, entity.pos.y + 0.8, entity.pos.z, entity.color, 16, 4, 0.9);
+    if (entity.boss) {
+      this.progress.addXp(260);
+      this.chaos.notify('kill', { kind: entity.kind, boss: entity.boss.id });
+      this.hud.toast(`${entity.boss.name} falls! +260 XP`, 'good');
+      if (entity.boss.id === 'king') {
+        this.progress.bossesBeaten.push('king');
+        this.winGame();
+      } else if (entity.boss.id !== 'giant') {
+        this.progress.bossesBeaten.push(entity.boss.id);
+        this.hud.announce(`${entity.boss.name} DEFEATED`, 'The dimension remembers. The next throne is empty.', entity.boss.color);
+      }
+    } else {
+      this.progress.addXp(12);
+      this.progress.addScore(10);
+      if (Math.random() < 0.6) this.progress.addBlock(BLOCK.CRYSTAL, 1);
+      this.chaos.notify('kill', { kind: entity.kind });
+    }
+    this.trials.noteKill(entity.kind);
+    this.checkAchievements();
+  }
+
+  /** Spawn a boss from the entity table (used by the boss-raid event too). */
+  spawnBoss(id, pos) {
+    return this.entities.spawnBoss(id, pos);
+  }
+
+  /** Watch for a new boss and swap the music and the bar. */
+  updateBoss() {
+    const boss = this.bossEntity();
+    if (boss && this.boss !== boss) {
+      this.boss = boss;
+      this.audio.setMood('boss');
+      this.audio.sfx('boss');
+      this.hud.announce(boss.boss?.name ?? boss.name.toUpperCase(), boss.boss?.title ?? 'A giant of the rift', boss.boss?.color ?? '#ff4d6d');
+    }
+    if (!boss && this.boss) {
+      this.boss = null;
+      this.audio.setMood('calm');
     }
   }
 
-  updateWeather() {
-    if (this.chaos.phase === 'live') return;
-    const info = REGIONS[this.region] ?? REGIONS.forest;
-    const index = Math.floor(this.timeOfDay * 3) % info.weather.length;
-    const label = info.weather[index] ?? 'clear skies';
-    if (label !== this.weather) {
-      this.weather = label;
-      this.view.setWeather(WEATHER_FX[label] ?? 'clear');
+  /** The boss's special, dispatched by the entity update. */
+  bossSpecial(boss) {
+    const attack = boss.boss?.attack;
+    const p = this.player;
+    const level = boss.phase;
+    if (attack === 'fire') {
+      this.entities.shoot({ x: boss.pos.x, y: boss.pos.y + 1.2, z: boss.pos.z }, { x: p.pos.x, y: p.pos.y + 1, z: p.pos.z }, '#ff6a2a', 12, 12);
+      this.renderer.burst(boss.pos.x, boss.pos.y + 1, boss.pos.z, '#ff8a3d', 18, 3, 1);
+      for (let i = 0; i < 3; i += 1) {
+        const x = Math.round(p.pos.x + (Math.random() - 0.5) * 6);
+        const z = Math.round(p.pos.z + (Math.random() - 0.5) * 6);
+        this.world.set(x, this.world.surfaceY(x, z) + 1, z, BLOCK.EMBER);
+        this.renderer.rebuildAt(x, z);
+      }
+    } else if (attack === 'void') {
+      const dx = boss.pos.x - p.pos.x;
+      const dz = boss.pos.z - p.pos.z;
+      const len = Math.hypot(dx, dz) || 1;
+      p.pos.x += (dx / len) * 2.2;
+      p.pos.z += (dz / len) * 2.2;
+      this.entities.shoot({ x: boss.pos.x, y: boss.pos.y + 2, z: boss.pos.z }, { x: p.pos.x, y: p.pos.y + 1, z: p.pos.z }, '#a06bff', 14, 14);
+      this.renderer.burst(p.pos.x, p.pos.y + 1, p.pos.z, '#a06bff', 14, 3, 0.8);
+    } else if (attack === 'quake') {
+      this.shake(1);
+      this.renderer.burst(boss.pos.x, boss.pos.y, boss.pos.z, '#c9b28a', 30, 7, 1.1);
+      if (Math.hypot(boss.pos.x - p.pos.x, boss.pos.z - p.pos.z) < 7) this.hurtPlayer(16, boss.boss.name);
+      for (let i = 0; i < 5; i += 1) {
+        const angle = Math.random() * Math.PI * 2;
+        this.entities.shoot({ x: boss.pos.x, y: boss.pos.y + 1, z: boss.pos.z }, {
+          x: p.pos.x + Math.cos(angle) * 4, y: p.pos.y + 1, z: p.pos.z + Math.sin(angle) * 4,
+        }, '#c9b28a', 10, 9);
+      }
+    } else if (attack === 'lightning') {
+      const x = p.pos.x + (Math.random() - 0.5) * 4;
+      const z = p.pos.z + (Math.random() - 0.5) * 4;
+      this.renderer.burst(x, p.pos.y + 3, z, '#7fd6ff', 24, 5, 1);
+      this.shake(0.7);
+      if (Math.hypot(x - p.pos.x, z - p.pos.z) < 3) this.hurtPlayer(18, 'storm lightning');
+    } else if (attack === 'shadow') {
+      for (let i = 0; i < 2; i += 1) {
+        const angle = Math.random() * Math.PI * 2;
+        this.entities.spawnMob('shade', { x: p.pos.x + Math.cos(angle) * 5, y: p.pos.y + 2, z: p.pos.z + Math.sin(angle) * 5 });
+      }
+      this.entities.shoot({ x: boss.pos.x, y: boss.pos.y + 1.5, z: boss.pos.z }, { x: p.pos.x, y: p.pos.y + 1, z: p.pos.z }, '#7b5cff', 12, 12);
+    } else {
+      // THE CHAOS KING improvises: meteors, adds, beams and a gravity jolt.
+      const roll = Math.floor(Math.random() * 4);
+      if (roll === 0) this.spawnMeteor();
+      else if (roll === 1) {
+        for (let i = 0; i < 2; i += 1) this.entities.spawnMob(pick(['riftling', 'alien', 'shade']), {
+          x: p.pos.x + (Math.random() - 0.5) * 8, y: p.pos.y + 2, z: p.pos.z + (Math.random() - 0.5) * 8,
+        });
+      } else if (roll === 2) {
+        for (let i = 0; i < 6; i += 1) this.entities.shoot({ x: boss.pos.x, y: boss.pos.y + 2, z: boss.pos.z }, {
+          x: p.pos.x + (Math.random() - 0.5) * 8, y: p.pos.y + 1, z: p.pos.z + (Math.random() - 0.5) * 8,
+        }, '#ff4dd2', 10, 11);
+      } else {
+        this.setGravity(this.gravity === 1 ? -1 : 1);
+        setTimeout(() => this.setGravity(1), 4000);
+      }
+      if (level > 1) this.entities.shoot({ x: boss.pos.x, y: boss.pos.y + 3, z: boss.pos.z }, { x: p.pos.x, y: p.pos.y + 1, z: p.pos.z }, '#ff4dd2', 16, 16);
     }
   }
 
-  updateHud() {
-    this.hud.setVitals(this.player);
-    this.hud.setWorld(this.region, this.timeOfDay, this.day, this.weather);
-    this.hud.setLevel(this.progress);
-    this.hud.setHotbar(this.progress);
-    this.hud.setCompass(this.player.yaw);
-    const mission = this.progress.missionLine();
-    if (mission) this.hud.setMission(mission);
-    if (this.entities.boss) {
-      this.hud.setBoss({
-        name: this.entities.boss.name,
-        hp: this.entities.boss.hp,
-        maxHp: this.entities.boss.maxHp,
-        note: this.entities.boss.note,
+  /** Summon the next boss at the camp altar (B), or the King once five fall. */
+  trySummonBoss() {
+    const dist = Math.hypot(this.player.pos.x - this.campCenter.x, this.player.pos.z - this.campCenter.z);
+    if (dist > 14) {
+      this.hud.toast('Bosses answer only at the Chaos Altar (the camp centre).', 'warn');
+      return;
+    }
+    if (this.bossEntity()) {
+      this.hud.toast('One boss at a time. Finish this one.', 'warn');
+      return;
+    }
+    const beaten = this.progress.bossesBeaten;
+    const next = BOSSES.find((b) => b.id !== 'king' && !beaten.includes(b.id));
+    const bossDef = beaten.filter((id) => id !== 'king').length >= 5 || beaten.includes('king') ? BOSSES[5] : next ?? BOSSES[5];
+    const pos = {
+      x: this.campCenter.x + 6,
+      y: this.world.surfaceY(this.campCenter.x + 6, this.campCenter.z - 4) + 2,
+      z: this.campCenter.z - 4,
+    };
+    const boss = this.entities.spawnBoss(bossDef.id, pos);
+    this.boss = boss;
+    this.audio.sfx('boss');
+    this.audio.setMood('boss');
+    this.hud.announce(bossDef.name, `${bossDef.title} — ${bossDef.note}`, bossDef.color);
+    this.hud.toast('The altar cracks. A boss answers.', 'chaos');
+    this.shake(0.8);
+    this.renderer.burst(pos.x, pos.y + 1, pos.z, bossDef.color, 40, 8, 1.4);
+  }
+
+  hurtPlayer(amount, source) {
+    if (this.mode !== 'play' && this.mode !== 'trial') return;
+    const hurt = this.player.damage(amount, source);
+    if (!hurt) return;
+    this.audio.sfx('hurt');
+    this.shake(0.35);
+    this.renderer.burst(this.player.pos.x, this.player.pos.y + 1, this.player.pos.z, '#ff4d6d', 8, 2.4, 0.5);
+    if (this.player.health <= 0 && this.mode === 'play') this.die(source);
+  }
+
+  die(source = 'chaos') {
+    if (this.mode === 'dead') return;
+    this.mode = 'dead';
+    this.progress.stats.deaths += 1;
+    this.input.releaseLock();
+    this.audio.sfx('hurt');
+    this.save();
+    this.ui?.deathSummary({
+      line: `Killed by ${source}. The dimension rebuilds its scoreboard.`,
+      events: this.chaos.finished,
+      mined: this.progress.stats.mined,
+      bosses: this.progress.stats.bosses,
+      score: this.progress.score,
+    });
+    this.ui?.sync();
+  }
+
+  respawn() {
+    this.player.spawnAt(this.spawn.x, this.spawn.y, this.spawn.z, Math.PI);
+    this.player.health = PLAYER.maxHealth;
+    this.mode = 'play';
+    this.input.requestLock();
+    this.hud.toast('You rise again at the Chaos Altar.', 'good');
+    this.save();
+    this.ui?.sync();
+  }
+
+  winGame() {
+    this.mode = 'victory';
+    this.input.releaseLock();
+    this.audio.sfx('win');
+    this.save();
+    this.ui?.victorySummary({
+      score: this.progress.score,
+      line: 'THE CHAOS KING falls. The dimension settles — until the next storm.',
+    });
+    this.ui?.sync();
+  }
+
+  /** Reward an event objective. */
+  rewardChaos(def, reward) {
+    this.progress.addXp(reward.xp ?? 0);
+    this.progress.addScore(reward.score ?? 0);
+    this.progress.tick('events', 1);
+    if (reward.item) this.progress.addBlock(reward.item[0], reward.item[1]);
+    this.audio.sfx('reward');
+    this.checkAchievements();
+  }
+
+  announceEvent(def, combo) {
+    if (combo) {
+      this.hud.announce(combo.name, `${def.name} fused with the storm — a CHAOS COMBO is live.`, combo.color);
+    } else {
+      this.hud.announce(def.name, def.blurb, def.color);
+    }
+    this.audio.setMood('chaos');
+  }
+
+  checkAchievements() {
+    const unlocked = this.progress.checkAchievements();
+    for (const ach of unlocked) {
+      this.hud.toast(`ACHIEVEMENT — ${ach.name}: ${ach.desc}`, 'good');
+      this.progress.addXp(50);
+    }
+  }
+
+  craft(id) {
+    const recipe = this.progress.recipes().find((r) => r.id === id);
+    if (!recipe) return;
+    if (this.progress.craft(recipe)) {
+      this.audio.sfx('pickup');
+      this.hud.toast(`Crafted ${recipe.name}.`, 'good');
+    } else {
+      this.hud.toast('Missing ingredients.', 'warn');
+    }
+  }
+
+  setClass(id) {
+    if (!CLASSES.some((c) => c.id === id)) return;
+    this.progress.classId = id;
+    this.hud.toast(`Class changed to ${CLASSES.find((c) => c.id === id).name}.`, 'good');
+  }
+
+  /** --- helpers the chaos director and trials call --- */
+
+  rebuildAround(x, z) {
+    this.renderer.rebuildAt(Math.floor(x), Math.floor(z));
+    this.renderer.flushDirty();
+  }
+
+  rebuildArea(x0, x1, z0, z1) {
+    this.renderer.rebuildArea(x0, x1, z0, z1);
+  }
+
+  shake(amount) {
+    this.renderer.shakeAmount = Math.max(this.renderer.shakeAmount, amount);
+  }
+
+  flash(text, kind = '') {
+    this.hud.toast(text, kind);
+  }
+
+  setTide(y) {
+    this.tide = y;
+  }
+
+  setDarkness(v) {
+    this.darkness = v;
+  }
+
+  setGravity(dir) {
+    this.gravity = dir;
+    this.player.gravityDir = dir;
+  }
+
+  setFrozen(value) {
+    this.frozen = value;
+    this.hud.toast(value ? 'Time freezes around you.' : 'Time resumes.', value ? 'warn' : 'good');
+  }
+
+  /** A meteor falls near the player, leaves a crater and star-metal. */
+  spawnMeteor() {
+    const p = this.player.pos;
+    const target = {
+      x: Math.round(clamp(p.x + (Math.random() - 0.5) * 22, 4, SX - 4)),
+      z: Math.round(clamp(p.z + (Math.random() - 0.5) * 22, 4, SZ - 4)),
+    };
+    target.y = this.world.surfaceY(target.x, target.z);
+    const from = { x: target.x + 6, y: target.y + 38, z: target.z + 5 };
+    this.renderer.meteor(from, { x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 }, '#ff7a3d', 0.7);
+    this.audio.sfx('meteor');
+    for (let dx = -2; dx <= 2; dx += 1) {
+      for (let dz = -2; dz <= 2; dz += 1) {
+        for (let dy = -1; dy <= 1; dy += 1) {
+          if (dx * dx + dz * dz + dy * dy > 6) continue;
+          const x = target.x + dx;
+          const y = target.y + dy;
+          const z = target.z + dz;
+          this.world.setRaw(x, y, z, BLOCK.AIR);
+        }
+      }
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const x = target.x + Math.round((Math.random() - 0.5) * 4);
+      const z = target.z + Math.round((Math.random() - 0.5) * 4);
+      const y = this.world.surfaceY(x, z);
+      this.world.setRaw(x, y + 1, z, BLOCK.STARMETAL);
+      this.craters.add(`${x},${y + 1},${z}`);
+    }
+    this.world.setRaw(target.x, target.y, target.z, BLOCK.OBSIDIAN);
+    this.rebuildAround(target.x, target.z);
+    this.renderer.burst(target.x, target.y + 1, target.z, '#ff7a3d', 26, 6, 1.1);
+    this.shake(0.5);
+    if (Math.hypot(target.x - p.x, target.z - p.z) < 4) this.hurtPlayer(18, 'a meteor');
+  }
+
+  spawnLavaDrop() {
+    const p = this.player.pos;
+    const x = Math.round(clamp(p.x + (Math.random() - 0.5) * 16, 4, SX - 4));
+    const z = Math.round(clamp(p.z + (Math.random() - 0.5) * 16, 4, SZ - 4));
+    const y = this.world.surfaceY(x, z);
+    this.renderer.meteor({ x: x + 3, y: y + 30, z: z + 2 }, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, '#ff5a1f', 0.55);
+    this.world.setRaw(x, y + 1, z, BLOCK.OBSIDIAN);
+    this.rebuildAround(x, z);
+    this.renderer.burst(x, y + 1, z, '#ff5a1f', 14, 4, 0.8);
+    if (Math.hypot(x - p.x, z - p.z) < 3) this.hurtPlayer(12, 'lava rain');
+  }
+
+  spawnPickup(kind, pos) {
+    const colors = { crystal: '#57e6d8', scale: '#ff5a6a', light: '#ffe066', skycrystal: '#8fb3ff', gold: '#ffd166' };
+    const entry = this.renderer.pickup(pos, colors[kind] ?? '#57e6d8');
+    entry.kind = kind;
+    entry.amount = 1;
+    this.pickups.push(entry);
+    return entry;
+  }
+
+  updatePickups(dt) {
+    for (const pickup of [...this.pickups]) {
+      const d = Math.hypot(pickup.pos.x - this.player.pos.x, pickup.pos.y - (this.player.pos.y + 0.9), pickup.pos.z - this.player.pos.z);
+      if (d < 1.8) {
+        this.collectPickup(pickup);
+        this.pickups.splice(this.pickups.indexOf(pickup), 1);
+      }
+    }
+  }
+
+  collectPickup(pickup) {
+    const kind = pickup.kind;
+    this.audio.sfx('pickup');
+    this.renderer.burst(pickup.pos.x, pickup.pos.y, pickup.pos.z, '#ffe066', 12, 2.5, 0.6);
+    this.renderer.removeObject(pickup.group);
+    if (kind === 'crystal' || kind === 'skycrystal') {
+      this.progress.addBlock(BLOCK.CRYSTAL, 1);
+      this.progress.tick('crystals', 1);
+      this.progress.addScore(15);
+    } else if (kind === 'scale') {
+      this.progress.addBlock(BLOCK.STARMETAL, 1);
+      this.progress.addScore(30);
+      this.hud.toast('Dragon scale collected.', 'good');
+    } else if (kind === 'light') {
+      this.progress.addBlock(BLOCK.GLOWSTONE, 1);
+      this.progress.addScore(20);
+      this.hud.toast('A light orb steadies the dark.', 'good');
+    } else if (kind === 'gold') {
+      this.progress.addBlock(BLOCK.GOLD, 2);
+      this.progress.tick('gold', 2);
+      this.progress.addScore(25);
+    }
+    this.chaos.notify('collect', { kind });
+  }
+
+  spawnPortal(pos) {
+    const portal = this.renderer.portal(pos, '#b46bff');
+    this.portals.push(portal);
+    return portal;
+  }
+
+  removePortal(portal) {
+    this.renderer.removeObject(portal.group ?? portal);
+    this.portals = this.portals.filter((p) => p !== portal);
+  }
+
+  spawnBeacon(pos, color) {
+    return this.renderer.beacon(pos, color);
+  }
+
+  removeBeacon(beacon) {
+    this.renderer.removeObject(beacon.group ?? beacon);
+  }
+
+  /** A wave of falling star-metal from a dragon's death. */
+  dropScales(count) {
+    for (let i = 0; i < count; i += 1) {
+      this.spawnPickup('scale', {
+        x: this.player.pos.x + (Math.random() - 0.5) * 8,
+        y: this.player.pos.y + 1.5 + Math.random() * 2,
+        z: this.player.pos.z + (Math.random() - 0.5) * 8,
       });
     }
+    this.hud.toast('The dragon sheds three scales. Collect them.', 'good');
   }
 
-  // --------------------------------------------------------------- trials --
-
-  beginTrialSession(trial) {
-    this.session = {
-      world: this.world,
-      pos: this.player.pos.clone(),
-      yaw: this.player.yaw,
-      pitch: this.player.pitch,
-      health: this.player.health,
-      region: this.region,
-      mode: this.mode,
-    };
-    this.world = trial.world;
-    this.player = new Player(trial.world);
-    this.player.spawn(trial.world, trial.spawn);
-    this.player.yaw = 0;
-    this.player.pitch = 0;
-    this.entities.setWorld(trial.world);
-    this.chaos.stop();
-    this.view.setWorld(trial.world);
-    this.setMode('trial');
-    this.input.requestLock();
-    this.hud.setTrial({ name: trial.def.name, info: trial.info, timer: trial.timer.toFixed(1) });
-    this.hud.toast(`TRIAL — ${trial.def.name}`, 'gold');
-    this.audio.startMusic('sky');
+  spawnDragon() {
+    const p = this.player.pos;
+    const dragon = this.entities.spawn('dragon', { x: p.x + 8, y: p.y + 12, z: p.z + 8 }, {
+      hp: 320, color: '#ff5a6a', scale: 1.5, speed: 4, damage: 14, flying: true, label: 'CHAOS DRAGON',
+    });
+    return dragon;
   }
 
-  endTrialSession(trial, success, message, xp) {
-    const saved = this.session;
-    this.hud.setTrial(null);
-    this.progress.stats.trials += success ? 1 : 0;
-    if (success) {
-      this.progress.addXp(xp);
-      this.progress.addItem(BLOCK.STARMETAL, 1);
-      this.audio.play('win');
-    } else {
-      this.audio.play('die');
+  dragonBreath(dragon) {
+    const p = this.player;
+    const dir = { x: p.pos.x - dragon.pos.x, y: p.pos.y + 0.8 - dragon.pos.y, z: p.pos.z - dragon.pos.z };
+    const len = Math.hypot(dir.x, dir.y, dir.z) || 1;
+    const from = { x: dragon.pos.x, y: dragon.pos.y + 0.6, z: dragon.pos.z };
+    for (let i = 0; i < 5; i += 1) {
+      const spread = 0.6 + i * 0.12;
+      this.renderer.burst(
+        from.x + (dir.x / len) * i * 2.4 + (Math.random() - 0.5) * spread,
+        from.y + (dir.y / len) * i * 2.4,
+        from.z + (dir.z / len) * i * 2.4 + (Math.random() - 0.5) * spread,
+        '#ff7a3d', 4, 2, 0.7,
+      );
     }
-    this.entities.setWorld(saved.world);
-    this.world = saved.world;
-    this.player = new Player(saved.world);
-    this.player.pos.copy(saved.pos);
-    this.player.yaw = saved.yaw;
-    this.player.pitch = saved.pitch;
-    this.player.health = Math.max(30, saved.health);
-    this.view.setWorld(saved.world);
-    this.chaos.attach(saved.world, this.player, this);
-    this.chaos.scheduleNext();
-    this.session = null;
-    this.setMode('play');
-    this.input.requestLock();
-    this.hud.toast(`${message}${success ? ` +${xp} XP` : ''}`, success ? 'gold' : 'bad');
-    this.afterProgress();
-    this.save();
+    if (len < 13) this.hurtPlayer(10, 'dragon fire');
   }
 
-  // --------------------------------------------------------- screenshot ---
-
-  stageShot(name) {
-    this.screens?.hidePanels();
-    this.audio.ensure();
-    if (name === 'title') {
-      this.setMode('title');
-      this.screens?.sync();
-      this.view.setWorld(this.world);
-      this.updateTitleCamera(0.016);
-      this.view.updateSky(0.30, 'forest');
-      this.view.render();
-      return;
+  /** Remove the top of a small area: the world is collapsing. */
+  collapseArea() {
+    const p = this.player.pos;
+    for (let i = 0; i < 3; i += 1) {
+      const x = Math.round(clamp(p.x + (Math.random() - 0.5) * 26, 3, SX - 3));
+      const z = Math.round(clamp(p.z + (Math.random() - 0.5) * 26, 3, SZ - 3));
+      const y = this.world.surfaceY(x, z);
+      for (let dy = 0; dy < 3; dy += 1) this.world.setRaw(x, y - dy, z, BLOCK.AIR);
+      this.world.setRaw(x, Math.max(1, y - 4), z, BLOCK.LAVA);
+      this.rebuildAround(x, z);
     }
-    if (name === 'boss') {
-      this.stageBoss();
-      return;
-    }
-    if (name === 'build') {
-      this.stageBuild();
-      return;
-    }
-    this.stagePlay();
+    this.renderer.burst(p.x, p.y + 1, p.z, '#c9a36b', 12, 3, 0.8);
+    this.shake(0.4);
   }
 
-  stagePlay() {
-    this.setMode('play');
-    this.timeOfDay = 0.73;
-    const spawn = this.world.spawn;
-    const x = Math.floor(spawn.x);
-    const z = Math.floor(spawn.z);
-    const y = this.world.columnTop(x, z) + 1;
-
-    // Open a corridor north of camp so the craters and the meteors read clearly.
-    for (let dx = -9; dx <= 9; dx += 1) {
-      for (let dz = -34; dz <= -3; dz += 1) {
-        for (let dy = 0; dy < 14; dy += 1) {
-          const id = this.world.get(x + dx, y + 2 + dy, z + dz);
-          if (id === BLOCK.LOG || id === BLOCK.LEAVES || id === BLOCK.MOSS) this.world.set(x + dx, y + 2 + dy, z + dz, BLOCK.AIR);
-        }
-      }
-    }
-
-    // Fresh craters with exposed star-metal, and the lava pool the last meteor opened.
-    for (const [cx, cz, radius] of [[x - 4, z - 19, 4.4], [x + 8, z - 27, 3.6]]) {
-      this.world.blast(cx, this.world.columnTop(cx, cz), cz, radius, BLOCK.OBSIDIAN, BLOCK.STARMETAL);
-      const floor = this.world.columnTop(cx, cz);
-      for (const [ox, oz] of [[radius + 1, 0], [-radius - 1, 1], [1, radius + 1]]) {
-        const rx = Math.round(cx + ox);
-        const rz = Math.round(cz + oz);
-        this.world.set(rx, this.world.columnTop(rx, rz) + 1, rz, BLOCK.GLOWSTONE);
-      }
-      this.world.set(cx + 2, floor + 2, cz - 1, BLOCK.STARMETAL);
-      this.world.set(cx - 2, floor + 1, cz + 1, BLOCK.CRYSTAL);
-    }
-    for (let dx = -5; dx <= 5; dx += 1) {
-      for (let dz = -3; dz <= 3; dz += 1) {
-        if (Math.hypot(dx, dz) < 4.2) this.world.set(x + 1 + dx, y, z - 14 + dz, BLOCK.LAVA);
-        if (Math.hypot(dx, dz) > 4.4 && Math.hypot(dx, dz) < 6) this.world.set(x + 1 + dx, y, z - 14 + dz, BLOCK.OBSIDIAN);
-      }
-    }
-    this.world.set(x - 3, y + 1, z - 14, BLOCK.STARMETAL);
-    this.world.set(x + 5, y + 1, z - 14, BLOCK.STARMETAL);
-    this.world.set(x + 1, y + 1, z - 20, BLOCK.CRYSTAL);
-
-    // A raised obsidian ledge north of camp, looking down over the fresh craters.
-    for (let dx = -5; dx <= 5; dx += 1) {
-      for (let dz = -12; dz <= -6; dz += 1) {
-        this.world.set(x + dx, y + 3, z + dz, dz === -6 ? BLOCK.PLANK : BLOCK.OBSIDIAN);
-        if (Math.abs(dx) === 5 || dz === -12) {
-          for (let dy = 0; dy < 3; dy += 1) this.world.set(x + dx, y + dy, z + dz, BLOCK.BRICK);
-        }
-      }
-    }
-    this.world.set(x - 5, y + 4, z - 6, BLOCK.GLOWSTONE);
-    this.world.set(x + 5, y + 4, z - 6, BLOCK.GLOWSTONE);
-    this.player.pos.set(x + 0.5, y + 4, z - 9.5);
-    this.player.yaw = 0;
-    this.player.pitch = -0.24;
-    this.player.health = 78;
-    this.player.stamina = 62;
-    this.player.hunger = 74;
-    this.progress.level = 3;
-    this.progress.addXp(120);
-    this.progress.addItem(BLOCK.STARMETAL, 3);
-    this.progress.addItem(BLOCK.CRYSTAL, 5);
-    this.hud.elements.toasts.innerHTML = '';
-
-    this.chaos.forceEvent('meteor', this.player);
-    this.chaos.begin(this.player);
-    this.chaos.meteorTimer = 60;
-    this.chaos.spawnMeteor(this.player, -Math.PI / 2 + 0.12, 9, 7);
-    this.chaos.spawnMeteor(this.player, -Math.PI / 2 - 0.2, 15, 12);
-    this.chaos.spawnMeteor(this.player, -Math.PI / 2 + 0.03, 22, 18);
-    for (const m of this.chaos.meteors) {
-      m.mesh.scale.setScalar(1.7);
-      this.view.spawnBurst(m.mesh.position.x, m.mesh.position.y, m.mesh.position.z, '#ffb347', 12, 5);
-    }
-
+  crackGround() {
+    const p = this.player.pos;
     for (let i = 0; i < 2; i += 1) {
-      this.entities.spawn('riftling', x - 6 + i * 12, this.world.columnTop(x - 6 + i * 12, z - 16) + 1, z - 16);
+      const x = Math.round(p.x + (Math.random() - 0.5) * 8);
+      const z = Math.round(p.z + (Math.random() - 0.5) * 8);
+      const y = this.world.surfaceY(x, z);
+      this.world.setRaw(x, y, z, BLOCK.AIR);
+      this.rebuildAround(x, z);
+      this.renderer.burst(x, y, z, '#c9a36b', 6, 2, 0.6);
     }
-    this.entities.spawn('bot', x + 2.5, y + 4, z - 8.5, { name: 'BOT Knot' });
-    this.entities.spawnPickup(BLOCK.GOLD, x + 2, y + 3, z - 5, 1);
-    this.view.setFocus({ x: x - 2, y: this.world.columnTop(x - 2, z - 6), z: z - 6 }, true);
-
-    for (let i = 0; i < 4; i += 1) this.stepSim(1 / 60);
-    this.updateHud();
-    this.updateCamera(1 / 60);
-    this.view.updateSky(this.timeOfDay, this.region);
-    this.view.flushDirty();
-    this.view.render();
+    this.shake(0.3);
   }
 
-  stageBuild() {
-    this.setMode('play');
-    this.timeOfDay = 0.71;
-    const spawn = this.world.spawn;
-    const cx = Math.floor(spawn.x) + 8;
-    const cz = Math.floor(spawn.z) - 2;
-    const gy = this.world.columnTop(cx, cz) + 1;
-    // A watchtower, then a lit skybridge running east above the canopy: the player's own build.
-    for (let y = 0; y < 13; y += 1) {
+  /** Mutate glowing blocks near the player; positions are remembered for the objective. */
+  mutateArea(count, positions) {
+    const p = this.player.pos;
+    const options = [BLOCK.CRYSTAL, BLOCK.GLOWSTONE, BLOCK.STARMETAL, BLOCK.PORTAL, BLOCK.EMBER, BLOCK.FROST];
+    for (let i = 0; i < count; i += 1) {
+      const x = Math.round(clamp(p.x + (Math.random() - 0.5) * 22, 2, SX - 2));
+      const z = Math.round(clamp(p.z + (Math.random() - 0.5) * 22, 2, SZ - 2));
+      const y = this.world.surfaceY(x, z) + 1;
+      this.world.set(x, y, z, options[Math.floor(Math.random() * options.length)]);
+      const key = `${x},${y},${z}`;
+      if (positions) positions.add(key);
+      this.renderer.rebuildAt(x, z);
+    }
+    this.renderer.flushDirty();
+  }
+
+  rainCache() {
+    const p = this.player.pos;
+    const x = Math.round(clamp(p.x + (Math.random() - 0.5) * 18, 3, SX - 3));
+    const z = Math.round(clamp(p.z + (Math.random() - 0.5) * 18, 3, SZ - 3));
+    const y = this.world.surfaceY(x, z) + 1;
+    this.world.setRaw(x, y, z, BLOCK.CACHE);
+    this.rebuildAround(x, z);
+    this.renderer.burst(x, y + 2, z, '#ffd166', 10, 2, 0.8);
+  }
+
+  /** Decorate the spawn camp: huts, tower, farm, lanterns, altar ring. */
+  buildCamp() {
+    const cx = this.campCenter.x;
+    const cz = this.campCenter.z;
+    const y = 28;
+    const put = (x, yy, z, id) => this.world.setRaw(x, yy, z, id);
+    const clampX = (x) => clamp(x, 2, SX - 3);
+    const clampZ = (z) => clamp(z, 2, SZ - 3);
+    // Two huts.
+    for (const [ox, oz] of [[-7, 7], [7, 7]]) {
       for (let dx = -2; dx <= 2; dx += 1) {
         for (let dz = -2; dz <= 2; dz += 1) {
-          const edge = Math.abs(dx) === 2 || Math.abs(dz) === 2;
-          if (!edge) continue;
-          const id = y % 6 === 0 ? BLOCK.GOLD : y % 5 === 0 ? BLOCK.GLOWSTONE : BLOCK.BRICK;
-          this.world.set(cx + dx, gy + y, cz + dz, id);
+          const x = clampX(cx + ox + dx);
+          const z = clampZ(cz + oz + dz);
+          if (Math.abs(dx) === 2 || Math.abs(dz) === 2) {
+            for (let h = 1; h <= 3; h += 1) put(x, y + h, z, h === 3 ? BLOCK.LOG : BLOCK.PLANK);
+          }
+          put(x, y + 4, z, BLOCK.LEAVES);
         }
       }
-      this.world.set(cx, gy + y, cz, BLOCK.BRICK);
+      put(clampX(cx + ox), y + 1, clampZ(cz + oz + 2), BLOCK.GLOWSTONE);
     }
-    for (let dx = -3; dx <= 3; dx += 1) {
-      for (let dz = -3; dz <= 3; dz += 1) this.world.set(cx + dx, gy + 13, cz + dz, BLOCK.PLANK);
+    // A watchtower beside the altar.
+    for (let h = 1; h <= 9; h += 1) {
+      put(cx - 11, y + h, cz - 2, h % 3 === 0 ? BLOCK.GLOWSTONE : BLOCK.LOG);
+      put(cx - 10, y + h, cz - 3, BLOCK.LOG);
     }
-    for (let i = 1; i <= 20; i += 1) {
-      this.world.set(cx + i + 3, gy + 13, cz, i % 3 === 0 ? BLOCK.GOLD : BLOCK.PLANK);
-      this.world.set(cx + i + 3, gy + 13, cz + 1, BLOCK.PLANK);
-      if (i % 4 === 0) {
-        this.world.set(cx + i + 3, gy + 14, cz - 1, BLOCK.GLOWSTONE);
-        this.world.set(cx + i + 3, gy + 14, cz + 2, BLOCK.GLOWSTONE);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) put(cx - 11 + dx, y + 10, cz - 2 + dz, BLOCK.PLANK);
+    }
+    put(cx - 11, y + 12, cz - 2, BLOCK.PORTAL);
+    // Garden plots and lantern posts around the ring.
+    for (let i = 0; i < 6; i += 1) {
+      const angle = (i / 6) * Math.PI * 2;
+      const x = clampX(Math.round(cx + Math.cos(angle) * 10));
+      const z = clampZ(Math.round(cz + Math.sin(angle) * 10));
+      put(x, y + 1, z, BLOCK.MOSS);
+      put(x, y + 2, z, i % 2 ? BLOCK.CRYSTAL : BLOCK.EMBER);
+      put(x, y + 3, z, BLOCK.GLOWSTONE);
+    }
+    // Bridges and banners.
+    for (let x = cx - 6; x <= cx + 6; x += 1) {
+      put(x, y + 1, cz - 8, BLOCK.PLANK);
+      put(x, y + 1, cz + 9, BLOCK.BRICK);
+      if (x % 4 === 0) {
+        put(x, y + 2, cz + 9, BLOCK.PLANK);
+        put(x, y + 3, cz + 9, BLOCK.LEAVES);
       }
-      if (i % 6 === 0) {
-        this.world.set(cx + i + 3, gy + 14, cz, BLOCK.BRICK);
-        this.world.set(cx + i + 3, gy + 15, cz, BLOCK.GOLD);
-      }
     }
-    for (let i = 0; i < 5; i += 1) {
-      this.world.set(cx + 23, gy + 13 + i, cz, i === 4 ? BLOCK.GLOWSTONE : BLOCK.BRICK);
-    }
-    this.world.set(cx + 23, gy + 18, cz, BLOCK.GOLD);
-    this.player.pos.set(cx + 0.5, gy + 14, cz + 0.5);
-    this.player.yaw = -Math.PI / 2;
-    this.player.pitch = -0.12;
-    this.player.health = 88;
-    this.player.stamina = 74;
-    this.entities.spawn('bot', cx + 21.5, gy + 14, cz + 0.5, { name: 'BOT Pebble' });
-    this.entities.spawnPickup(BLOCK.GOLD, cx + 6.5, gy + 15, cz + 0.5, 1);
-    this.progress.addXp(340);
-    this.progress.level = 4;
-    this.progress.bump('placed', 12);
-    for (let i = 0; i < 3; i += 1) this.stepSim(1 / 60);
-    this.updateHud();
-    this.updateCamera(1 / 60);
-    this.view.updateSky(this.timeOfDay, this.region);
-    this.view.flushDirty();
-    this.view.render();
+    this.rebuildArea(cx - 16, cx + 16, cz - 14, cz + 14);
   }
 
-  stageBoss() {
-    this.setMode('play');
-    this.timeOfDay = 0.72;
-    const spawn = this.world.spawn;
-    const x = Math.floor(spawn.x) + 6;
-    const z = Math.floor(spawn.z) - 12;
-    const y = this.world.columnTop(x, z);
-    for (let dx = -8; dx <= 8; dx += 1) {
-      for (let dz = -8; dz <= 8; dz += 1) {
-        if (Math.hypot(dx, dz) < 8 && this.world.columnTop(x + dx, z + dz) < y) {
-          this.world.set(x + dx, y, z + dz, BLOCK.OBSIDIAN);
-        }
-      }
-    }
-    this.player.pos.set(x + 0.5, y + 2, z + 9.5);
-    this.player.yaw = 0;
-    this.player.pitch = 0.04;
-    this.player.health = 54;
-    const boss = this.entities.spawn('king', x + 0.5, y + 2, z - 2.5);
-    boss.hp = Math.floor(boss.maxHp * 0.62);
-    this.hud.setBoss({ name: boss.name, hp: boss.hp, maxHp: boss.maxHp, note: 'He is awake. Every crater is his.' });
-    this.progress.addXp(540);
-    this.chaos.forceEvent('meteor', this.player);
-    this.chaos.begin(this.player);
-    for (let i = 0; i < 5; i += 1) this.chaos.spawnMeteor(this.player);
-    for (let i = 0; i < 3; i += 1) this.chaos.stepMeteors(0.25, this.player);
-    for (let i = 0; i < 3; i += 1) {
-      const a = i * 1.2;
-      this.entities.spawn('riftling', x + Math.cos(a) * 6, y + 1, z + Math.sin(a) * 6);
-    }
-    for (let i = 0; i < 3; i += 1) this.stepSim(1 / 60);
-    this.updateHud();
-    this.updateCamera(1 / 60);
-    this.view.updateSky(this.timeOfDay, 'ember');
-    this.view.flushDirty();
-    this.view.render();
+  spawnCompanions() {
+    const names = ['BOT Pebble', 'BOT Knot', 'BOT Sprig'];
+    const colors = ['#8fb3ff', '#c9f36b', '#ff8ad4'];
+    names.forEach((name, i) => {
+      const angle = (i / names.length) * Math.PI * 2 + 0.4;
+      this.entities.spawn('companion', {
+        x: this.campCenter.x + Math.cos(angle) * 6,
+        y: 29.5,
+        z: this.campCenter.z + Math.sin(angle) * 6,
+      }, { label: name, color: colors[i], hostile: false });
+    });
   }
 
-  /** Advance the simulation one slice without reading real input (used by screenshot scenes). */
-  stepSim(dt) {
-    this.player.update(dt, { forward: 0, strafe: 0, jump: false, sprint: false }, this.world);
-    this.entities.update(dt, this.player, this);
-    if (this.chaos.phase === 'live') this.chaos.update(dt, this.player);
-    this.timeOfDay += dt / DAY_LENGTH;
+  /** Render exactly one frame — used by the screenshot stager. */
+  renderOnce() {
+    const biome = this.world.biome(this.player.pos.x, this.player.pos.z);
+    this.renderer.setSky(biome, this.daylight(), this.darkness);
+    this.hud.update(this);
+    this.renderer.update(0.016, this.player, { tide: this.tide, darkness: this.darkness });
   }
 }
-
-export { TRIALS };

@@ -1,15 +1,19 @@
-// Every number BLOCKVERSE runs on: world size, block kinds and their art tiles, the six regions,
-// player body, classes, crafting, missions, achievements and the chaos events. One place to tune.
+// BLOCKVERSE: Chaos Dimension — every table the dimension runs on.
+// World dimensions, block kinds, ten biomes, twenty chaos events, five combos, six bosses,
+// five trials, five classes, recipes, missions and achievements. Tune the game here.
 
-export const WORLD_SIZE = { x: 128, y: 72, z: 128, chunk: 16 };
+export const WORLD = { sx: 128, sy: 64, sz: 128, chunk: 16, sea: 22 };
 export const TILE_PX = 32;
 export const ATLAS_COLS = 8;
+export const DAY_LENGTH = 420;
+export const SAVE_KEY = 'blockverse-chaos-dimension-v2';
 
-/** The atlas tiles, in the order textures.js paints them. */
+/** Atlas tiles, in the order textures.js paints them. */
 export const TILES = [
   'grass_top', 'grass_side', 'dirt', 'stone', 'sand', 'sandstone', 'snow', 'ice',
-  'log_side', 'log_top', 'leaves', 'basalt', 'crystal', 'starmetal', 'gold', 'planks',
-  'brick', 'lava', 'obsidian', 'moss', 'glowstone', 'ember', 'frost', 'cache', 'bedrock', 'cloud',
+  'log_side', 'log_top', 'leaves', 'basalt', 'crystal', 'starmetal', 'gold', 'plank',
+  'brick', 'lava', 'obsidian', 'moss', 'glowstone', 'ember', 'frost', 'cache',
+  'bedrock', 'water', 'cloud', 'portal',
 ];
 export const T = Object.fromEntries(TILES.map((name, i) => [name, i]));
 
@@ -17,12 +21,12 @@ export const BLOCK = {
   AIR: 0, GRASS: 1, DIRT: 2, STONE: 3, SAND: 4, SANDSTONE: 5, SNOW: 6, ICE: 7,
   LOG: 8, LEAVES: 9, BASALT: 10, CRYSTAL: 11, STARMETAL: 12, GOLD: 13, PLANK: 14,
   BRICK: 15, LAVA: 16, OBSIDIAN: 17, MOSS: 18, GLOWSTONE: 19, EMBER: 20, FROST: 21,
-  CACHE: 22, BEDROCK: 23,
+  CACHE: 22, BEDROCK: 23, WATER: 24, CLOUD: 25, PORTAL: 26,
 };
 
-// tiles: [top, side, bottom] into the atlas. solid = blocks the body. glow = painted unlit so it
-// reads as light in the dark. fluid = lava: walk-through, hurts. hard = seconds to mine by hand.
-const def = (name, tiles, color, opts = {}) => ({
+// tiles: [top, side, bottom]. solid blocks the body; glow is painted unlit; fluid is walked
+// through (and lava hurts); hard is seconds to mine by hand.
+const block = (name, tiles, color, opts = {}) => ({
   name, tiles, color,
   solid: opts.solid ?? true,
   glow: opts.glow ?? false,
@@ -32,213 +36,237 @@ const def = (name, tiles, color, opts = {}) => ({
 });
 
 export const BLOCKS = [
-  def('Air', [0, 0, 0], '#000000', { solid: false }),
-  def('Verdant Turf', [T.grass_top, T.grass_side, T.dirt], '#5fa84a', { hard: 0.45 }),
-  def('Loam', [T.dirt, T.dirt, T.dirt], '#8a5a36', { hard: 0.5 }),
-  def('Greywall Stone', [T.stone, T.stone, T.stone], '#7b7f87', { hard: 1.0 }),
-  def('Sunscar Sand', [T.sand, T.sand, T.sand], '#dcc578', { hard: 0.35 }),
-  def('Dune Rock', [T.sandstone, T.sandstone, T.sandstone], '#c2a468', { hard: 0.8 }),
-  def('Hoarfrost', [T.snow, T.snow, T.snow], '#eaf4ff', { hard: 0.3 }),
-  def('Glass Ice', [T.ice, T.ice, T.ice], '#9ed8f0', { hard: 0.6 }),
-  def('Ancient Bark', [T.log_top, T.log_side, T.log_top], '#6b4a2b', { hard: 0.8 }),
-  def('Canopy Weave', [T.leaves, T.leaves, T.leaves], '#3f9b58', { hard: 0.25 }),
-  def('Emberrock', [T.basalt, T.basalt, T.basalt], '#4b4148', { hard: 1.2 }),
-  def('Lumen Crystal', [T.crystal, T.crystal, T.crystal], '#57e6d8', { hard: 1.3, glow: true }),
-  def('Starmetal', [T.starmetal, T.starmetal, T.starmetal], '#ffd166', { hard: 1.6, glow: true }),
-  def('Sun Gold', [T.gold, T.gold, T.gold], '#f7b32b', { hard: 0.7, glow: true }),
-  def('Cut Plank', [T.planks, T.planks, T.planks], '#b98a52', { hard: 0.5 }),
-  def('Rune Brick', [T.brick, T.brick, T.brick], '#8d6a72', { hard: 1.1 }),
-  def('Chaos Lava', [T.lava, T.lava, T.lava], '#ff6a1f', { solid: false, fluid: true, glow: true, hard: 99 }),
-  def('Voidglass', [T.obsidian, T.obsidian, T.obsidian], '#2b2436', { hard: 1.8 }),
-  def('Mossveil', [T.moss, T.moss, T.moss], '#6b8f4a', { hard: 0.6 }),
-  def('Sparkstone', [T.glowstone, T.glowstone, T.glowstone], '#ffe08a', { hard: 0.85, glow: true }),
-  def('Cinder Ember', [T.ember, T.ember, T.ember], '#ff8a3d', { hard: 0.3, glow: true }),
-  def('Storm Frost', [T.frost, T.frost, T.frost], '#bfe8ff', { hard: 0.3, glow: true }),
-  def('Chaos Cache', [T.cache, T.cache, T.cache], '#ffb347', { hard: 0.6, glow: true }),
-  def('Bedrock', [T.bedrock, T.bedrock, T.bedrock], '#23232b', { hard: 99, unbreakable: true }),
+  block('Air', [0, 0, 0], '#000000', { solid: false }),
+  block('Verdant Turf', [T.grass_top, T.grass_side, T.dirt], '#5fa84a', { hard: 0.4 }),
+  block('Loam', [T.dirt, T.dirt, T.dirt], '#82532f', { hard: 0.45 }),
+  block('Greywall', [T.stone, T.stone, T.stone], '#7c8089', { hard: 1.0 }),
+  block('Sunscar Sand', [T.sand, T.sand, T.sand], '#ddc274', { hard: 0.3 }),
+  block('Dune Rock', [T.sandstone, T.sandstone, T.sandstone], '#bfa065', { hard: 0.8 }),
+  block('Hoarfrost', [T.snow, T.snow, T.snow], '#ecf6ff', { hard: 0.25 }),
+  block('Glass Ice', [T.ice, T.ice, T.ice], '#98d6ef', { hard: 0.55 }),
+  block('Ancient Bark', [T.log_top, T.log_side, T.log_top], '#6a4629', { hard: 0.75 }),
+  block('Canopy Weave', [T.leaves, T.leaves, T.leaves], '#3f9b58', { hard: 0.2 }),
+  block('Emberrock', [T.basalt, T.basalt, T.basalt], '#494046', { hard: 1.2 }),
+  block('Lumen Crystal', [T.crystal, T.crystal, T.crystal], '#55e6d8', { hard: 1.2, glow: true }),
+  block('Starmetal', [T.starmetal, T.starmetal, T.starmetal], '#ffd166', { hard: 1.5, glow: true }),
+  block('Sun Gold', [T.gold, T.gold, T.gold], '#f7b32b', { hard: 0.65, glow: true }),
+  block('Cut Plank', [T.plank, T.plank, T.plank], '#b98a52', { hard: 0.45 }),
+  block('Rune Brick', [T.brick, T.brick, T.brick], '#8d6a72', { hard: 1.0 }),
+  block('Chaos Lava', [T.lava, T.lava, T.lava], '#ff6a1f', { solid: false, fluid: true, glow: true, hard: 99 }),
+  block('Voidglass', [T.obsidian, T.obsidian, T.obsidian], '#2a2335', { hard: 1.7 }),
+  block('Mossveil', [T.moss, T.moss, T.moss], '#6b8f4a', { hard: 0.55 }),
+  block('Sparkstone', [T.glowstone, T.glowstone, T.glowstone], '#ffe08a', { hard: 0.8, glow: true }),
+  block('Cinder Ember', [T.ember, T.ember, T.ember], '#ff8a3d', { hard: 0.25, glow: true }),
+  block('Storm Frost', [T.frost, T.frost, T.frost], '#bfe8ff', { hard: 0.3, glow: true }),
+  block('Chaos Cache', [T.cache, T.cache, T.cache], '#ffb347', { hard: 0.5, glow: true }),
+  block('Bedrock', [T.bedrock, T.bedrock, T.bedrock], '#22222a', { hard: 99, unbreakable: true }),
+  block('Riftwater', [T.water, T.water, T.water], '#3d7ec9', { solid: false, fluid: true, hard: 99 }),
+  block('Cloudstone', [T.cloud, T.cloud, T.cloud], '#f4f6ff', { hard: 0.4 }),
+  block('Rift Portal', [T.portal, T.portal, T.portal], '#b46bff', { hard: 2, glow: true }),
 ];
 
-/** Blocks the player starts with in the hotbar (id, count). */
-export const START_PACK = { [BLOCK.PLANK]: 24, [BLOCK.BRICK]: 12, [BLOCK.GLOWSTONE]: 6, [BLOCK.STONE]: 8 };
+export const START_PACK = { [BLOCK.PLANK]: 32, [BLOCK.BRICK]: 16, [BLOCK.GLOWSTONE]: 8, [BLOCK.STONE]: 12 };
 
 export const PLAYER = {
-  width: 0.62,
-  height: 1.78,
-  eye: 1.62,
-  walk: 5.2,
-  sprint: 8.2,
-  jump: 8.4,
-  gravity: 27,
-  reach: 6.2,
-  maxHealth: 100,
-  maxStamina: 100,
-  maxHunger: 100,
-  staminaDrain: 16,
-  staminaRegen: 13,
-  hungerDrain: 0.6,
-  hurtCooldown: 0.45,
+  width: 0.6, height: 1.78, eye: 1.6,
+  walk: 5.4, sprint: 8.6, jump: 8.6, gravity: 28, reach: 6.5,
+  maxHealth: 100, maxStamina: 100, maxHunger: 100,
+  staminaDrain: 15, staminaRegen: 14, hungerDrain: 0.5, hurtCooldown: 0.4,
 };
 
-export const DAY_LENGTH = 480; // seconds for a full day/night cycle
-export const SAVE_KEY = 'blockverse-save-v1';
+/** Ten biomes, each with its own palette, terrain shape, trees and weather. */
+export const BIOMES = [
+  { id: 'hollow', name: 'VERDANT HOLLOW', tint: '#6fd68a', ground: BLOCK.GRASS, filler: BLOCK.DIRT,
+    base: 27, amp: 7, trees: 0.030, tree: 'oak', sky: '#7cc4ff', fog: '#a6d4e8', weather: 'fireflies drift',
+    props: [BLOCK.CRYSTAL, BLOCK.GLOWSTONE, BLOCK.MOSS] },
+  { id: 'dunes', name: 'SUNSCAR DUNES', tint: '#ffd166', ground: BLOCK.SAND, filler: BLOCK.SANDSTONE,
+    base: 24, amp: 5, trees: 0.004, tree: 'palm', sky: '#8fd0f5', fog: '#e8d3a0', weather: 'dust devils',
+    props: [BLOCK.SANDSTONE, BLOCK.GOLD, BLOCK.CRYSTAL] },
+  { id: 'frost', name: 'FROSTPEAK REACH', tint: '#bfe8ff', ground: BLOCK.SNOW, filler: BLOCK.STONE,
+    base: 31, amp: 12, trees: 0.020, tree: 'pine', sky: '#a8d8ee', fog: '#d9ecfa', weather: 'snowfall',
+    props: [BLOCK.ICE, BLOCK.FROST, BLOCK.CRYSTAL] },
+  { id: 'ember', name: 'EMBERFALL WASTES', tint: '#ff8a3d', ground: BLOCK.BASALT, filler: BLOCK.BASALT,
+    base: 25, amp: 9, trees: 0.006, tree: 'charred', sky: '#e0a080', fog: '#c98a6a', weather: 'ash fall',
+    props: [BLOCK.EMBER, BLOCK.OBSIDIAN, BLOCK.LAVA] },
+  { id: 'marsh', name: 'FUNGAL MARSH', tint: '#b58cff', ground: BLOCK.MOSS, filler: BLOCK.DIRT,
+    base: 24, amp: 3, trees: 0.018, tree: 'mushroom', sky: '#8fb6c8', fog: '#9fbfae', weather: 'spore mist',
+    props: [BLOCK.MOSS, BLOCK.CRYSTAL, BLOCK.WATER] },
+  { id: 'crystal', name: 'CRYSTAL CAVERNS', tint: '#57e6d8', ground: BLOCK.STONE, filler: BLOCK.STONE,
+    base: 30, amp: 10, trees: 0.005, tree: 'crystal', sky: '#1a2430', fog: '#244050', weather: 'crystal hum',
+    props: [BLOCK.CRYSTAL, BLOCK.GLOWSTONE, BLOCK.STARMETAL] },
+  { id: 'spires', name: 'OBSIDIAN SPIRES', tint: '#c39bff', ground: BLOCK.OBSIDIAN, filler: BLOCK.BASALT,
+    base: 29, amp: 14, trees: 0.003, tree: 'spire', sky: '#4a3a6a', fog: '#4e4268', weather: 'void wind',
+    props: [BLOCK.OBSIDIAN, BLOCK.CRYSTAL, BLOCK.PORTAL] },
+  { id: 'tundra', name: 'AURORA TUNDRA', tint: '#9df0d0', ground: BLOCK.SNOW, filler: BLOCK.ICE,
+    base: 26, amp: 4, trees: 0.008, tree: 'pine', sky: '#3a5f8a', fog: '#7fb6c8', weather: 'green aurora',
+    props: [BLOCK.ICE, BLOCK.GLOWSTONE, BLOCK.CRYSTAL] },
+  { id: 'scar', name: 'CHAOS SCAR', tint: '#ff7a3d', ground: BLOCK.BASALT, filler: BLOCK.STONE,
+    base: 23, amp: 8, trees: 0.002, tree: 'charred', sky: '#6a3a5a', fog: '#7a4a5a', weather: 'meteor smoke',
+    props: [BLOCK.STARMETAL, BLOCK.LAVA, BLOCK.OBSIDIAN] },
+  { id: 'sky', name: 'SKYFALL ISLES', tint: '#d7b3ff', ground: BLOCK.GRASS, filler: BLOCK.CLOUD,
+    base: 40, amp: 0, trees: 0.05, tree: 'oak', sky: '#8fc8ff', fog: '#cfe0ff', weather: 'high wind',
+    props: [BLOCK.CLOUD, BLOCK.CRYSTAL, BLOCK.WATER] },
+];
 
-export const REGIONS = {
-  forest: {
-    id: 'forest', name: 'ENCHANTED FOREST', tint: '#6fd68a',
-    skyDay: '#7fc6ff', skyDusk: '#ffb27a', fog: '#9fd0e8', ground: '#5fa84a',
-    weather: ['fireflies drift', 'soft rain', 'clear skies'],
-  },
-  desert: {
-    id: 'desert', name: 'SUNSCAR DESERT', tint: '#ffd166',
-    skyDay: '#8fd0f5', skyDusk: '#ff9f5a', fog: '#e6cf9a', ground: '#dcc578',
-    weather: ['dust devils', 'blistering heat', 'clear skies'],
-  },
-  frost: {
-    id: 'frost', name: 'FROSTPEAK REACH', tint: '#bfe8ff',
-    skyDay: '#a8d8ee', skyDusk: '#c7b0e8', fog: '#d9ecfa', ground: '#eaf4ff',
-    weather: ['snowfall', 'bitter wind', 'clear skies'],
-  },
-  ember: {
-    id: 'ember', name: 'EMBERFALL WASTES', tint: '#ff8a3d',
-    skyDay: '#e0a080', skyDusk: '#ff6a3d', fog: '#c98a6a', ground: '#4b4148',
-    weather: ['ash fall', 'heat shimmer', 'clear skies'],
-  },
-  sky: {
-    id: 'sky', name: 'SKYFALL ISLES', tint: '#d7b3ff',
-    skyDay: '#8fc8ff', skyDusk: '#c9a3ff', fog: '#cfe0ff', ground: '#5fa84a',
-    weather: ['high wind', 'cloud drift', 'clear skies'],
-  },
-  hollow: {
-    id: 'hollow', name: 'CRYSTAL HOLLOWS', tint: '#57e6d8',
-    skyDay: '#1a2430', skyDusk: '#201a2a', fog: '#243040', ground: '#3a4652',
-    weather: ['dripping stone', 'crystal hum', 'still air'],
-  },
-};
+/** Twenty chaos events. Each one announces, counts down, changes the world, sets an objective
+ *  and pays a reward. mechanic is dispatched in chaos.js by id. */
+export const CHAOS_EVENTS = [
+  { id: 'meteor', name: 'METEOR APOCALYPSE', color: '#ff7a3d', duration: 38,
+    blurb: 'The sky is falling. Star-metal sleeps in every crater.', objective: 'Mine 3 star-metal', goal: 3,
+    reward: { xp: 160, score: 120, item: [BLOCK.STARMETAL, 3] } },
+  { id: 'gravity', name: 'GRAVITY FLIP', color: '#8fb3ff', duration: 34,
+    blurb: 'Down is up. The Skyfall Isles are calling.', objective: 'Collect 4 sky crystals', goal: 4,
+    reward: { xp: 150, score: 110, item: [BLOCK.CRYSTAL, 4] } },
+  { id: 'tsunami', name: 'TSUNAMI DISASTER', color: '#57c7ff', duration: 36,
+    blurb: 'A wall of water is walking inland.', objective: 'Reach high ground (y > 34)', goal: 1,
+    reward: { xp: 150, score: 110, item: [BLOCK.ICE, 5] } },
+  { id: 'zombie', name: 'ZOMBIE INVASION', color: '#8fe36b', duration: 40,
+    blurb: 'Riftlings crawl out of the seams of the world.', objective: 'Banish 10 riftlings', goal: 10,
+    reward: { xp: 170, score: 130, item: [BLOCK.CRYSTAL, 4] } },
+  { id: 'dragon', name: 'CHAOS DRAGON', color: '#ff5a6a', duration: 45,
+    blurb: 'A dragon is burning a line across the hollow.', objective: 'Gather 3 dragon scales', goal: 3,
+    reward: { xp: 220, score: 180, item: [BLOCK.STARMETAL, 2] } },
+  { id: 'collapse', name: 'WORLD COLLAPSE', color: '#c9a36b', duration: 38,
+    blurb: 'The edge of the verse is falling away.', objective: 'Rebuild 12 blocks', goal: 12,
+    reward: { xp: 160, score: 120, item: [BLOCK.BRICK, 8] } },
+  { id: 'rift', name: 'DIMENSION RIFT', color: '#b46bff', duration: 40,
+    blurb: 'Three doors to nowhere opened at once.', objective: 'Enter 2 rifts', goal: 2,
+    reward: { xp: 190, score: 150, item: [BLOCK.PORTAL, 2] } },
+  { id: 'lavarain', name: 'LAVA RAIN', color: '#ff5a1f', duration: 38,
+    blurb: 'The clouds are molten. Every drop cools to voidglass.', objective: 'Mine 4 voidglass', goal: 4,
+    reward: { xp: 170, score: 130, item: [BLOCK.OBSIDIAN, 4] } },
+  { id: 'timefreeze', name: 'TIME FREEZE', color: '#bfe8ff', duration: 30,
+    blurb: 'The clock stopped. Only you are still moving.', objective: 'Shatter 5 frozen crystals', goal: 5,
+    reward: { xp: 160, score: 120, item: [BLOCK.ICE, 5] } },
+  { id: 'mutation', name: 'BLOCK MUTATION', color: '#ffd166', duration: 36,
+    blurb: 'The blocks are changing their minds.', objective: 'Mine 5 mutated blocks', goal: 5,
+    reward: { xp: 150, score: 110, item: [BLOCK.GLOWSTONE, 4] } },
+  { id: 'alien', name: 'ALIEN INVASION', color: '#7dff9e', duration: 40,
+    blurb: 'Lights in the sky. They are not friendly.', objective: 'Banish 6 aliens', goal: 6,
+    reward: { xp: 190, score: 150, item: [BLOCK.CRYSTAL, 5] } },
+  { id: 'crystalrush', name: 'CRYSTAL RUSH', color: '#57e6d8', duration: 34,
+    blurb: 'The ground is flowering with lumen crystal.', objective: 'Collect 12 crystals', goal: 12,
+    reward: { xp: 140, score: 100, item: [BLOCK.CRYSTAL, 6] } },
+  { id: 'pirate', name: 'PIRATE INVASION', color: '#e8b04a', duration: 42,
+    blurb: 'A sky-ship dropped anchor and its crew wants your gold.', objective: 'Open 3 treasure chests', goal: 3,
+    reward: { xp: 180, score: 140, item: [BLOCK.GOLD, 5] } },
+  { id: 'quake', name: 'EARTHQUAKE', color: '#c9a36b', duration: 30,
+    blurb: 'The stone is grinding its teeth.', objective: 'Survive 25 seconds', goal: 25,
+    reward: { xp: 150, score: 110, item: [BLOCK.STONE, 10] } },
+  { id: 'flood', name: 'FLOOD SURVIVAL', color: '#57a7ff', duration: 40,
+    blurb: 'The sea is climbing and it is in no hurry.', objective: 'Stay dry for 20 seconds', goal: 20,
+    reward: { xp: 170, score: 130, item: [BLOCK.PLANK, 12] } },
+  { id: 'darkness', name: 'DARKNESS NIGHT', color: '#9b7bff', duration: 36,
+    blurb: 'The sun went out. Something is breathing in the dark.', objective: 'Collect 5 light orbs', goal: 5,
+    reward: { xp: 170, score: 130, item: [BLOCK.GLOWSTONE, 5] } },
+  { id: 'skyrace', name: 'SKY ISLAND RACE', color: '#d7b3ff', duration: 45,
+    blurb: 'Islands are surfacing. Beacons are lit on each one.', objective: 'Touch 3 sky beacons', goal: 3,
+    reward: { xp: 200, score: 160, item: [BLOCK.CLOUD, 8] } },
+  { id: 'treasurestorm', name: 'TREASURE STORM', color: '#ffd166', duration: 36,
+    blurb: 'Caches are raining out of the storm.', objective: 'Open 4 chaos caches', goal: 4,
+    reward: { xp: 160, score: 120, item: [BLOCK.GOLD, 6] } },
+  { id: 'bossraid', name: 'GIANT BOSS RAID', color: '#ff4d6d', duration: 60,
+    blurb: 'A giant stepped through the rift. It is not alone.', objective: 'Defeat the giant', goal: 1,
+    reward: { xp: 320, score: 260, item: [BLOCK.STARMETAL, 4] } },
+  { id: 'fusion', name: 'CHAOS FUSION', color: '#ff8ad4', duration: 50,
+    blurb: 'Two disasters fused. The verse is improvising.', objective: 'Banish 12 fused horrors', goal: 12,
+    reward: { xp: 280, score: 220, item: [BLOCK.STARMETAL, 3] } },
+];
+
+/** Five named combos: when both halves are in play the director announces the fusion. */
+export const CHAOS_COMBOS = [
+  { id: 'meteor_gravity', name: 'STARFALL COLLAPSE', pair: ['meteor', 'gravity'], color: '#ffa06a' },
+  { id: 'tsunami_zombie', name: 'DROWNED HORDE', pair: ['tsunami', 'zombie'], color: '#6fd6a0' },
+  { id: 'darkness_bossraid', name: 'NIGHT TERROR', pair: ['darkness', 'bossraid'], color: '#c084fc' },
+  { id: 'lavarain_collapse', name: 'MOLTEN RUIN', pair: ['lavarain', 'collapse'], color: '#ff6a3d' },
+  { id: 'rift_alien', name: 'INVASION GATE', pair: ['rift', 'alien'], color: '#9d7bff' },
+];
+
+/** Six bosses, including THE CHAOS KING, the final one. */
+export const BOSSES = [
+  { id: 'inferno', name: 'INFERNO DRAGON', title: 'Warden of the Emberfall', hp: 420, color: '#ff6a2a',
+    style: 'dragon', scale: 1.5, bounty: 500, attack: 'fire', note: 'It burns the ground in lanes.' },
+  { id: 'void', name: 'VOID TITAN', title: 'The Hungry Dark', hp: 520, color: '#a06bff',
+    style: 'titan', scale: 2.0, bounty: 600, attack: 'void', note: 'It pulls you toward its maw.' },
+  { id: 'golem', name: 'ANCIENT GOLEM', title: 'Keeper of the First Stone', hp: 600, color: '#c9b28a',
+    style: 'golem', scale: 1.8, bounty: 650, attack: 'quake', note: 'Every step shakes the verse.' },
+  { id: 'serpent', name: 'STORM SERPENT', title: 'The Living Tempest', hp: 480, color: '#7fd6ff',
+    style: 'serpent', scale: 1.6, bounty: 600, attack: 'lightning', note: 'It rides the storm front.' },
+  { id: 'shadow', name: 'SHADOW BEAST', title: 'What the Dark Dreams', hp: 560, color: '#7b5cff',
+    style: 'beast', scale: 1.7, bounty: 650, attack: 'shadow', note: 'It spawns from your own shadow.' },
+  { id: 'king', name: 'THE CHAOS KING', title: 'Final Boss of the Dimension', hp: 1200, color: '#ff4dd2',
+    style: 'king', scale: 2.4, bounty: 1500, attack: 'chaos', note: 'Three phases. All twenty storms.' },
+];
+
+/** Five trials, each a self-contained run inside the verse. */
+export const TRIALS = [
+  { id: 'parkour', name: 'PARKOUR RACE', tag: 'MOVEMENT', color: '#8fb3ff',
+    blurb: 'A floating course over the void. Touch three beacon rings before the clock dies. Falling costs a life.',
+    rewardXp: 200, time: 90 },
+  { id: 'zombie', name: 'ZOMBIE DEFENSE', tag: 'COMBAT', color: '#8fe36b',
+    blurb: 'A walled arena and endless riftlings. Banish twelve of them before they banish you.',
+    rewardXp: 240, time: 100 },
+  { id: 'treasure', name: 'TREASURE HUNT', tag: 'SEARCH', color: '#ffd166',
+    blurb: 'Five caches are buried in a glowing ruin. Dig them out before the timer runs dry.',
+    rewardXp: 220, time: 80 },
+  { id: 'skysurvival', name: 'SKY ISLAND SURVIVAL', tag: 'SURVIVAL', color: '#d7b3ff',
+    blurb: 'One small island, a rising storm and sixty seconds. Do not touch the void.',
+    rewardXp: 260, time: 60 },
+  { id: 'blockbattle', name: 'BLOCK BATTLE', tag: 'DUEL', color: '#ff8ad4',
+    blurb: 'Break eight marked blocks before BOT Pebble does. The bots are not people.',
+    rewardXp: 220, time: 75 },
+];
 
 export const CLASSES = [
-  {
-    id: 'warrior', name: 'Warrior', color: '#ff8a6a', ability: 'Ground Slam',
-    blurb: 'Slam the dirt: shockwave damages every foe within 5 blocks and stuns them.',
-    cooldown: 6, cost: 25, icon: '⚔',
-  },
-  {
-    id: 'mage', name: 'Mage', color: '#8fb3ff', ability: 'Ember Lance',
-    blurb: 'Hurl a burning lance that punches through blocks and foes alike.',
-    cooldown: 5, cost: 30, icon: '✦',
-  },
-  {
-    id: 'archer', name: 'Archer', color: '#c9f36b', ability: 'Storm Volley',
-    blurb: 'Five arrows fan out; each one hits hard and marks the target.',
-    cooldown: 5, cost: 22, icon: '➶',
-  },
-  {
-    id: 'engineer', name: 'Engineer', color: '#ffd166', ability: 'Bulwark',
-    blurb: 'Raise a rune-brick wall in front of you and lay a sparkstone trap.',
-    cooldown: 7, cost: 28, icon: '⚒',
-  },
-  {
-    id: 'explorer', name: 'Explorer', color: '#57e6d8', ability: 'Wind Step',
-    blurb: 'Dash forward on a gust, then glide on the wind for three seconds.',
-    cooldown: 4, cost: 18, icon: '➤',
-  },
+  { id: 'warrior', name: 'Warrior', color: '#ff8a6a', ability: 'Ground Slam', cooldown: 6, cost: 25,
+    blurb: 'A shockwave hits every foe within 5 blocks.' },
+  { id: 'mage', name: 'Mage', color: '#8fb3ff', ability: 'Ember Lance', cooldown: 5, cost: 30,
+    blurb: 'A burning lance punches through blocks and foes.' },
+  { id: 'archer', name: 'Archer', color: '#c9f36b', ability: 'Storm Volley', cooldown: 5, cost: 22,
+    blurb: 'Five arrows fan out and stagger what they hit.' },
+  { id: 'engineer', name: 'Engineer', color: '#ffd166', ability: 'Bulwark', cooldown: 7, cost: 28,
+    blurb: 'Raise a rune-brick wall and drop a spark bomb.' },
+  { id: 'explorer', name: 'Explorer', color: '#57e6d8', ability: 'Wind Step', cooldown: 4, cost: 18,
+    blurb: 'Dash forward and glide on the wind.' },
 ];
 
-/** Melee damage for a swing of each class's own weapon. */
-export const CLASS_DAMAGE = { warrior: 28, mage: 14, archer: 18, engineer: 22, explorer: 20 };
-
-/** How much a class's ability eats of the stamina bar, shown in the codex. */
-export const CLASS_COST = Object.fromEntries(CLASSES.map((c) => [c.id, c.cost]));
+export const CLASS_DAMAGE = { warrior: 30, mage: 15, archer: 19, engineer: 23, explorer: 21 };
 
 export const RECIPES = [
-  { id: 'planks', name: 'Cut Planks ×4', out: { id: BLOCK.PLANK, n: 4 }, need: { [BLOCK.LOG]: 1 } },
-  { id: 'brick', name: 'Rune Brick ×3', out: { id: BLOCK.BRICK, n: 3 }, need: { [BLOCK.STONE]: 2 } },
-  { id: 'sandstone', name: 'Dune Rock ×2', out: { id: BLOCK.SANDSTONE, n: 2 }, need: { [BLOCK.SAND]: 2 } },
-  { id: 'glow', name: 'Sparkstone ×1', out: { id: BLOCK.GLOWSTONE, n: 1 }, need: { [BLOCK.CRYSTAL]: 1, [BLOCK.EMBER]: 1 } },
-  { id: 'ice', name: 'Glass Ice ×2', out: { id: BLOCK.ICE, n: 2 }, need: { [BLOCK.SNOW]: 3 } },
-  { id: 'alloy', name: 'Star Alloy ×1', out: { id: BLOCK.STARMETAL, n: 1 }, need: { [BLOCK.GOLD]: 2, [BLOCK.CRYSTAL]: 1 } },
+  { id: 'planks', name: 'Cut Planks ×4', out: [BLOCK.PLANK, 4], need: [[BLOCK.LOG, 1]] },
+  { id: 'brick', name: 'Rune Brick ×3', out: [BLOCK.BRICK, 3], need: [[BLOCK.STONE, 2]] },
+  { id: 'sandstone', name: 'Dune Rock ×2', out: [BLOCK.SANDSTONE, 2], need: [[BLOCK.SAND, 2]] },
+  { id: 'glow', name: 'Sparkstone ×1', out: [BLOCK.GLOWSTONE, 1], need: [[BLOCK.CRYSTAL, 1], [BLOCK.EMBER, 1]] },
+  { id: 'ice', name: 'Glass Ice ×2', out: [BLOCK.ICE, 2], need: [[BLOCK.SNOW, 3]] },
+  { id: 'alloy', name: 'Star Alloy ×1', out: [BLOCK.STARMETAL, 1], need: [[BLOCK.GOLD, 2], [BLOCK.CRYSTAL, 1]] },
 ];
 
-/** The classes' ability blurbs, kept beside the class table for the title screen and codex. */
-export const CLASS_TIPS = CLASSES.map((c) => `${c.name}: ${c.ability} — ${c.blurb}`);
-
-export const DAILY_POOL = [
+export const MISSIONS = [
   { id: 'mine30', text: 'Mine 30 blocks', goal: 30, stat: 'mined', xp: 60 },
   { id: 'place20', text: 'Place 20 blocks', goal: 20, stat: 'placed', xp: 50 },
   { id: 'kill8', text: 'Banish 8 riftlings', goal: 8, stat: 'kills', xp: 80 },
   { id: 'chaos1', text: 'Survive a chaos event', goal: 1, stat: 'events', xp: 90 },
   { id: 'trial1', text: 'Finish any trial', goal: 1, stat: 'trials', xp: 70 },
-  { id: 'gems5', text: 'Collect 5 lumen crystals', goal: 5, stat: 'crystals', xp: 60 },
+  { id: 'crystal5', text: 'Collect 5 lumen crystals', goal: 5, stat: 'crystals', xp: 60 },
 ];
 
 export const ACHIEVEMENTS = [
-  { id: 'first_blood', name: 'First Cut', desc: 'Mine your first block' },
+  { id: 'first_cut', name: 'First Cut', desc: 'Mine your first block' },
   { id: 'architect', name: 'Architect', desc: 'Place 50 blocks' },
   { id: 'slayer', name: 'Rift Breaker', desc: 'Banish 25 riftlings' },
   { id: 'survivor', name: 'Chaos Walker', desc: 'Survive 5 chaos events' },
   { id: 'champion', name: 'Trial Champion', desc: 'Clear any trial' },
-  { id: 'king', name: 'Kingslayer', desc: 'Defeat the Chaos King' },
-  { id: 'level5', name: 'Seasoned', desc: 'Reach level 5' },
-  { id: 'explorer', name: 'Cartographer', desc: 'Visit all four surface regions' },
-  { id: 'treasure', name: 'Goldfinger', desc: 'Collect 10 gold blocks' },
+  { id: 'kingslayer', name: 'Kingslayer', desc: 'Defeat THE CHAOS KING' },
+  { id: 'seasoned', name: 'Seasoned', desc: 'Reach level 5' },
+  { id: 'cartographer', name: 'Cartographer', desc: 'Visit five biomes' },
+  { id: 'goldfinger', name: 'Goldfinger', desc: 'Collect 10 gold blocks' },
+  { id: 'boss3', name: 'Dimension Breaker', desc: 'Defeat three bosses' },
 ];
 
-export const CHAOS = {
-  minGap: 38,
-  maxGap: 62,
-  warn: 6,
-  events: [
-    {
-      id: 'meteor', name: 'METEOR APOCALYPSE', blurb: 'The sky is falling. Star-metal hides in the craters.',
-      objective: 'Mine 2 star-metal from the craters', goal: 2, duration: 34, color: '#ff7a3d',
-      rewardXp: 140, rewardItem: { id: BLOCK.STARMETAL, n: 2 },
-    },
-    {
-      id: 'zombie', name: 'RIFT INVASION', blurb: 'Riftlings crawl out of the seams of the world.',
-      objective: 'Banish 8 riftlings', goal: 8, duration: 40, color: '#8fe36b',
-      rewardXp: 160, rewardItem: { id: BLOCK.CRYSTAL, n: 3 },
-    },
-    {
-      id: 'lava', name: 'LAVA FLOOD', blurb: 'The deep is rising. Get above it.',
-      objective: 'Stay above the lava for 20s', goal: 20, duration: 34, color: '#ff5a1f',
-      rewardXp: 150, rewardItem: { id: BLOCK.OBSIDIAN, n: 2 },
-    },
-    {
-      id: 'treasure', name: 'TREASURE HUNT', blurb: 'Chaos caches surfaced nearby. Find them.',
-      objective: 'Open 3 chaos caches', goal: 3, duration: 45, color: '#ffd166',
-      rewardXp: 130, rewardItem: { id: BLOCK.GOLD, n: 4 },
-    },
-    {
-      id: 'gold', name: 'GOLDEN RAIN', blurb: 'Gold is falling out of a torn sky.',
-      objective: 'Collect 6 falling gold', goal: 6, duration: 32, color: '#ffe066',
-      rewardXp: 120, rewardItem: { id: BLOCK.PLANK, n: 12 },
-    },
-    {
-      id: 'freeze', name: 'FREEZING STORM', blurb: 'A storm that turns the world to glass.',
-      objective: 'Mine 4 storm-frost', goal: 4, duration: 36, color: '#8fd6ff',
-      rewardXp: 140, rewardItem: { id: BLOCK.ICE, n: 4 },
-    },
-  ],
-};
+export const BOT_NAMES = ['BOT Pebble', 'BOT Knot', 'BOT Sprig', 'BOT Cinder'];
 
-export const TRIALS = [
-  {
-    id: 'parkour', name: 'PARKOUR WORLD', tag: 'MOVEMENT',
-    blurb: 'A floating course of islands and ledges. Reach the beacon before the clock runs out. Falling costs a life.',
-    rewardXp: 180,
-  },
-  {
-    id: 'arena', name: 'BLOCK BATTLE ARENA', tag: 'COMBAT',
-    blurb: 'A sealed arena, three waves of riftlings and one brute. Banish them all without falling.',
-    rewardXp: 220,
-  },
-  {
-    id: 'race', name: 'TREASURE RACE', tag: 'RACE',
-    blurb: 'A shard field with two BOT rivals. Be first to touch eight shards. The bots are not people.',
-    rewardXp: 200,
-  },
-];
-
-export const BOT_NAMES = ['BOT Pebble', 'BOT Knot', 'BOT Sprig'];
-
-/** XP needed for the next level, given the current one. */
+/** XP needed to go from `level` to the next. */
 export const xpForLevel = (level) => 80 + level * 45;
+
+/** The three-shot toolbar the player starts with, by block id. */
+export const CLASS_TIPS = CLASSES.map((c) => `${c.name}: ${c.ability} — ${c.blurb}`);

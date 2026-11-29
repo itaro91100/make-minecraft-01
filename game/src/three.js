@@ -1,16 +1,15 @@
-// The three.js build is vendored as its own minified *.min.js (an IIFE that sets window.THREE),
-// so every module gets it from here instead of importing the library as a module.
+// three.js arrives as a vendored classic script (vendor/three.min.js) that sets window.THREE,
+// so the modules take it from here rather than importing a library package.
+
 export const THREE = globalThis.THREE;
 if (!THREE) throw new Error('BLOCKVERSE: vendor/three.min.js did not load');
 
-/** The vendored build's revision, shown in the pause screen and useful when reading bug reports. */
 export const THREE_REVISION = THREE.REVISION;
 
-/** True when the browser can give the game a WebGL2 context. */
-export function hasWebGL2() {
+/** Whether this browser hands out a WebGL2 context (BLOCKVERSE needs one). */
+export function webgl2Available() {
   try {
-    const probe = document.createElement('canvas');
-    return Boolean(probe.getContext('webgl2'));
+    return Boolean(document.createElement('canvas').getContext('webgl2'));
   } catch {
     return false;
   }

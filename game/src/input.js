@@ -1,143 +1,108 @@
-// Keyboard, mouse and pointer lock. The game asks for a held key, a key pressed this frame, the
-// accumulated mouse look, the wheel tick and the mouse buttons; nothing here knows about the world.
+// Keyboard, mouse and pointer-lock input, collapsing held keys into movement axes and
+// accumulating mouse look for one frame at a time.
+
 export class Input {
   constructor(canvas) {
     this.canvas = canvas;
     this.keys = new Set();
-    this.pressedQueue = [];
-    this.lookX = 0;
-    this.lookY = 0;
+    this.pressedKeys = new Set();
+    this.buttons = new Set();
+    this.pressedButtons = new Set();
+    this.look = { x: 0, y: 0 };
     this.wheel = 0;
-    this.left = false;
-    this.right = false;
-    this.leftPressed = false;
-    this.rightPressed = false;
     this.locked = false;
-    this.sensitivity = 0.0022;
+    this.sensitivity = 1;
 
     window.addEventListener('keydown', (event) => {
-      if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'F1'].includes(event.code)) event.preventDefault();
-      if (!this.keys.has(event.code)) this.pressedQueue.push(event.code);
+      if (['Tab', 'Space', 'ArrowUp', 'ArrowDown'].includes(event.code)) event.preventDefault();
+      if (!this.keys.has(event.code)) this.pressedKeys.add(event.code);
       this.keys.add(event.code);
     });
     window.addEventListener('keyup', (event) => {
       this.keys.delete(event.code);
     });
-    window.addEventListener('blur', () => {
-      this.keys.clear();
-      this.left = false;
-      this.right = false;
-    });
+    window.addEventListener('blur', () => this.keys.clear());
 
-    document.addEventListener('mousemove', (event) => {
-      const dx = event.movementX || 0;
-      const dy = event.movementY || 0;
-      // Ignore the huge spikes some drivers emit after focus changes; they throw the camera.
-      if (Math.abs(dx) > 240 || Math.abs(dy) > 240) return;
-      if (this.locked || this.dragging) {
-        this.lookX += dx;
-        this.lookY += dy;
-      }
-    });
     canvas.addEventListener('mousedown', (event) => {
-      this.dragging = true;
-      if (event.button === 0) {
-        this.left = true;
-        this.leftPressed = true;
-      }
-      if (event.button === 2) {
-        this.right = true;
-        this.rightPressed = true;
-      }
+      if (!this.buttons.has(event.button)) this.pressedButtons.add(event.button);
+      this.buttons.add(event.button);
     });
     window.addEventListener('mouseup', (event) => {
-      this.dragging = false;
-      if (event.button === 0) this.left = false;
-      if (event.button === 2) this.right = false;
+      this.buttons.delete(event.button);
     });
     window.addEventListener('contextmenu', (event) => event.preventDefault());
-    window.addEventListener('wheel', (event) => {
-      this.wheel += Math.sign(event.deltaY);
-    }, { passive: true });
-
+    window.addEventListener('mousemove', (event) => {
+      if (!this.locked) return;
+      this.look.x += event.movementX * this.sensitivity;
+      this.look.y += event.movementY * this.sensitivity;
+    });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === canvas;
       if (!this.locked) {
-        this.left = false;
-        this.right = false;
+        this.keys.clear();
+        this.buttons.clear();
       }
     });
+    canvas.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      this.wheel += Math.sign(event.deltaY);
+    }, { passive: false });
   }
 
+  /** Ask for pointer lock; browsers only allow it from a user gesture. */
   requestLock() {
-    if (!this.locked && this.canvas.requestPointerLock) {
-      const result = this.canvas.requestPointerLock();
-      if (result && result.catch) result.catch(() => {});
+    if (this.locked) return;
+    try {
+      this.canvas.requestPointerLock?.();
+    } catch {
+      /* a refused lock still leaves keyboard play possible */
     }
   }
 
   releaseLock() {
-    if (document.pointerLockElement === this.canvas && document.exitPointerLock) document.exitPointerLock();
+    if (document.pointerLockElement) document.exitPointerLock();
   }
 
-  /** Look sensitivity in radians per pixel, adjustable from the pause screen later. */
-  setSensitivity(value) {
-    this.sensitivity = Math.min(0.006, Math.max(0.0008, value));
-  }
-
-  isDown(code) {
+  down(code) {
     return this.keys.has(code);
   }
 
   wasPressed(code) {
-    return this.pressedQueue.includes(code);
+    return this.pressedKeys.has(code);
   }
 
-  /** True once per press of any of the given codes. */
-  pressedAny(...codes) {
-    return codes.some((code) => this.pressedQueue.includes(code));
+  mouseDown(button = 0) {
+    return this.buttons.has(button);
   }
 
-  takeLook() {
-    const look = { x: this.lookX, y: this.lookY };
-    this.lookX = 0;
-    this.lookY = 0;
-    return look;
+  mousePressed(button = 0) {
+    return this.pressedButtons.has(button);
   }
 
-  takeWheel() {
-    const value = this.wheel;
+  /** -1..1 movement axes from WASD and the arrow keys. */
+  axis(which) {
+    if (which === 'forward') {
+      return (this.down('KeyW') || this.down('ArrowUp') ? 1 : 0) - (this.down('KeyS') || this.down('ArrowDown') ? 1 : 0);
+    }
+    return (this.down('KeyD') || this.down('ArrowRight') ? 1 : 0) - (this.down('KeyA') || this.down('ArrowLeft') ? 1 : 0);
+  }
+
+  /** Mouse look accumulated since the last call. */
+  consumeLook() {
+    const delta = { x: this.look.x, y: this.look.y };
+    this.look.x = 0;
+    this.look.y = 0;
+    return delta;
+  }
+
+  consumeWheel() {
+    const n = this.wheel;
     this.wheel = 0;
-    return value;
-  }
-
-  takeLeftPress() {
-    const v = this.leftPressed;
-    this.leftPressed = false;
-    return v;
-  }
-
-  takeRightPress() {
-    const v = this.rightPressed;
-    this.rightPressed = false;
-    return v;
+    return n;
   }
 
   endFrame() {
-    this.pressedQueue.length = 0;
-    this.leftPressed = false;
-    this.rightPressed = false;
-  }
-
-  /** Movement intent, in the camera's frame. */
-  intent() {
-    const forward = (this.isDown('KeyW') || this.isDown('ArrowUp') ? 1 : 0) - (this.isDown('KeyS') || this.isDown('ArrowDown') ? 1 : 0);
-    const strafe = (this.isDown('KeyD') || this.isDown('ArrowRight') ? 1 : 0) - (this.isDown('KeyA') || this.isDown('ArrowLeft') ? 1 : 0);
-    return {
-      forward,
-      strafe,
-      jump: this.isDown('Space'),
-      sprint: this.isDown('ShiftLeft') || this.isDown('ShiftRight'),
-    };
+    this.pressedKeys.clear();
+    this.pressedButtons.clear();
   }
 }

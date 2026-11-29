@@ -1,193 +1,237 @@
-// The player's body and camera pose: a 0.62 × 1.78 box that walks, sprints, jumps, takes fall
-// damage, burns in lava, starves slowly and regains stamina. Collision is resolved one axis at a
-// time against the voxel grid, with a small automatic step up so single blocks don't stop you.
-import { THREE } from './three.js';
-import { BLOCK, BLOCKS, PLAYER } from './config.js';
+// The first-person body: an AABB that walks, sprints, jumps, swims, falls, gets hurt and
+// looks around. It also supplies the voxel raycast used for mining and placing.
 
-const EPS = 0.001;
-const HALF = PLAYER.width / 2;
+import { PLAYER, BLOCK, BLOCKS } from './config.js';
+import { clamp } from './rng.js';
+
+const EPS = 1e-4;
 
 export class Player {
-  constructor(world) {
-    this.pos = new THREE.Vector3(0, 0, 0);
-    this.vel = new THREE.Vector3(0, 0, 0);
+  constructor() {
+    this.pos = { x: 64, y: 30, z: 64 };
+    this.vel = { x: 0, y: 0, z: 0 };
     this.yaw = 0;
-    this.pitch = -0.08;
+    this.pitch = 0;
     this.health = PLAYER.maxHealth;
     this.stamina = PLAYER.maxStamina;
     this.hunger = PLAYER.maxHunger;
-    this.air = 0;
     this.onGround = false;
+    this.inWater = false;
     this.inLava = false;
-    this.sprinting = false;
     this.hurtTimer = 0;
-    this.glideTimer = 0;
-    this.dead = false;
-    this.spawnPoint = new THREE.Vector3();
-    if (world) this.spawn(world);
+    this.bob = 0;
+    this.fallFrom = null;
+    this.gravityDir = 1;
+    this.gliding = 0;
+    this.sprinting = false;
+    this.lastDamage = 0;
   }
 
-  spawn(world, point) {
-    const p = point ?? world.spawn;
-    this.pos.set(p.x, p.y, p.z);
-    this.vel.set(0, 0, 0);
-    this.spawnPoint.set(p.x, p.y, p.z);
+  /** Put the player at a safe spot, facing the camp altar. */
+  spawnAt(x, y, z, yaw = Math.PI) {
+    this.pos = { x, y, z };
+    this.vel = { x: 0, y: 0, z: 0 };
+    this.yaw = yaw;
+    this.pitch = -0.12;
     this.health = PLAYER.maxHealth;
     this.stamina = PLAYER.maxStamina;
-    this.hunger = PLAYER.maxHunger;
-    this.dead = false;
+    this.fallFrom = null;
+    this.gravityDir = 1;
   }
 
-  get eye() {
-    return new THREE.Vector3(this.pos.x, this.pos.y + PLAYER.eye, this.pos.z);
+  get eyeY() {
+    return this.pos.y + PLAYER.eye;
   }
 
-  /** The unit vector the camera looks along. */
-  look() {
+  /** The camera-space look direction (unit vector). */
+  forward() {
     const cp = Math.cos(this.pitch);
-    return new THREE.Vector3(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+    return {
+      x: -Math.sin(this.yaw) * cp,
+      y: Math.sin(this.pitch),
+      z: -Math.cos(this.yaw) * cp,
+    };
   }
 
-  applyLook(dx, dy, sensitivity = 0.0022) {
-    this.yaw -= dx * sensitivity;
-    this.pitch -= dy * sensitivity;
-    const lim = Math.PI / 2 - 0.02;
-    this.pitch = Math.max(-lim, Math.min(lim, this.pitch));
+  /** The horizontal forward vector, for dashing. */
+  heading() {
+    return { x: -Math.sin(this.yaw), z: -Math.cos(this.yaw) };
   }
 
-  collides(world, x, y, z) {
-    const x0 = Math.floor(x - HALF);
-    const x1 = Math.floor(x + HALF);
-    const y0 = Math.floor(y);
-    const y1 = Math.floor(y + PLAYER.height - EPS);
-    const z0 = Math.floor(z - HALF);
-    const z1 = Math.floor(z + HALF);
-    for (let bx = x0; bx <= x1; bx += 1) {
-      for (let by = y0; by <= y1; by += 1) {
-        for (let bz = z0; bz <= z1; bz += 1) {
-          if (BLOCKS[world.get(bx, by, bz)].solid) return true;
+  /** Does the body's AABB at this position overlap a solid block? */
+  collides(world, x = this.pos.x, y = this.pos.y, z = this.pos.z) {
+    const w = PLAYER.width / 2;
+    const minX = Math.floor(x - w);
+    const maxX = Math.floor(x + w);
+    const minY = Math.floor(y + EPS);
+    const maxY = Math.floor(y + PLAYER.height - EPS);
+    const minZ = Math.floor(z - w);
+    const maxZ = Math.floor(z + w);
+    for (let by = minY; by <= maxY; by += 1) {
+      for (let bz = minZ; bz <= maxZ; bz += 1) {
+        for (let bx = minX; bx <= maxX; bx += 1) {
+          if (world.solid(bx, by, bz)) return true;
         }
       }
     }
     return false;
   }
 
-  update(dt, intent, world) {
-    if (this.dead) return;
-    const wantSprint = intent.sprint && (intent.forward > 0.1 || intent.strafe !== 0) && this.stamina > 2;
-    this.sprinting = wantSprint;
-    const speed = wantSprint ? PLAYER.sprint : PLAYER.walk;
-    const frozen = this.frozen ? 0.55 : 1;
-    const dirX = Math.cos(this.yaw) * intent.strafe - Math.sin(this.yaw) * intent.forward;
-    const dirZ = Math.sin(this.yaw) * intent.strafe + Math.cos(this.yaw) * intent.forward;
-    const len = Math.hypot(dirX, dirZ) || 1;
-    const accel = this.onGround ? 14 : 3.5;
-    const targetVX = (dirX / len) * speed * frozen * (intent.strafe || intent.forward ? 1 : 0);
-    const targetVZ = (dirZ / len) * speed * frozen * (intent.strafe || intent.forward ? 1 : 0);
-    this.vel.x += (targetVX - this.vel.x) * Math.min(1, accel * dt);
-    this.vel.z += (targetVZ - this.vel.z) * Math.min(1, accel * dt);
-
-    if (intent.jump) {
-      if (this.onGround && this.stamina > 4) {
-        this.vel.y = PLAYER.jump;
-        this.onGround = false;
-        this.stamina -= 4;
-      } else if (this.glideTimer > 0 && this.vel.y < 0) {
-        this.vel.y = Math.max(this.vel.y, -2.2);
-      }
-    }
-    this.glideTimer = Math.max(0, this.glideTimer - dt);
-
-    this.vel.y -= PLAYER.gravity * dt * (this.glideTimer > 0 ? 0.35 : 1);
-    if (this.vel.y < -46) this.vel.y = -46;
-
-    this.moveAxis(world, 'y', this.vel.y * dt);
-    this.moveAxis(world, 'x', this.vel.x * dt);
-    this.moveAxis(world, 'z', this.vel.z * dt);
-
-    // Lava and fall state.
-    const feetBlock = world.get(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.1), Math.floor(this.pos.z));
-    const headBlock = world.get(Math.floor(this.pos.x), Math.floor(this.pos.y + PLAYER.eye), Math.floor(this.pos.z));
-    this.inLava = BLOCKS[feetBlock].fluid || BLOCKS[headBlock].fluid;
-    if (this.inLava) this.damage(9 * dt, 'lava');
-    if (this.pos.y < -6) this.damage(999, 'void');
-
-    // Stamina and hunger.
-    if (this.sprinting) this.stamina = Math.max(0, this.stamina - PLAYER.staminaDrain * dt);
-    else this.stamina = Math.min(PLAYER.maxStamina, this.stamina + PLAYER.staminaRegen * dt);
-    if (this.hunger > 0) this.hunger = Math.max(0, this.hunger - PLAYER.hungerDrain * dt);
-    else this.damage(1.6 * dt, 'hunger');
-    this.hurtTimer = Math.max(0, this.hurtTimer - dt);
-  }
-
+  /** Move on one axis in small steps, stopping against the first wall. */
   moveAxis(world, axis, amount) {
     if (amount === 0) return;
-    const before = this.pos[axis];
-    const attempted = before + amount;
-    this.pos[axis] = attempted;
-    if (!this.collides(world, this.pos.x, this.pos.y, this.pos.z)) {
-      if (axis === 'y') this.onGround = false;
-      return;
-    }
-    this.pos[axis] = before;
-    if (axis === 'y') {
-      if (amount < 0) {
-        this.onGround = true;
-        // Snap feet to the top of the block the body tried to enter.
-        this.pos.y = Math.floor(attempted) + 1 + EPS;
-        if (this.vel.y < -17) this.damage(Math.min(40, (-this.vel.y - 17) * 4.5), 'fall');
-      } else {
-        this.pos.y = Math.floor(attempted + PLAYER.height) - PLAYER.height - EPS;
-      }
-      this.vel.y = 0;
-      return;
-    }
-    // Try a one-block step up on the ground before giving up.
-    if (this.onGround) {
-      const raised = this.pos.clone();
-      raised[axis] = attempted;
-      raised.y += 1.02;
-      if (!this.collides(world, raised.x, raised.y, raised.z)) {
-        this.pos.copy(raised);
+    let remaining = Math.abs(amount);
+    while (remaining > 0) {
+      const delta = Math.sign(amount) * Math.min(remaining, 0.2);
+      this.pos[axis] += delta;
+      if (this.collides(world)) {
+        this.pos[axis] -= delta;
+        if (axis === 'y') {
+          if (Math.sign(delta) === -this.gravityDir) this.landed();
+          this.vel.y = 0;
+        } else {
+          this.vel[axis] = 0;
+        }
         return;
       }
+      remaining -= Math.min(remaining, 0.2);
     }
-    this.vel[axis] = 0;
   }
 
-  damage(amount, cause = 'hit') {
-    if (this.dead) return;
+  /** Is there ground just under (or over, when flipped) the feet? */
+  grounded(world) {
+    return this.collides(world, this.pos.x, this.pos.y - 0.07 * this.gravityDir, this.pos.z);
+  }
+
+  /** Called when the body first touches ground after a fall. */
+  landed() {
+    if (this.fallFrom !== null) {
+      const drop = Math.abs(this.fallFrom - this.pos.y);
+      if (drop > 4.2) {
+        this.damage(Math.round((drop - 4) * 7), 'a long fall');
+      }
+      this.fallFrom = null;
+    }
+    this.vel.y = 0;
+  }
+
+  /** Advance one frame. env carries gravity, freeze, tide and speed modifiers. */
+  update(dt, input, world, env = {}) {
+    const look = input.consumeLook();
+    if (look) {
+      this.yaw -= look.x * 0.0022;
+      this.pitch = clamp(this.pitch - look.y * 0.0022, -1.45, 1.45);
+    }
+    if (env.frozen) {
+      this.vel.x *= 0.8;
+      this.vel.z *= 0.8;
+      this.vel.y = 0;
+      this.onGround = true;
+      return;
+    }
+    this.gravityDir = env.gravityDir ?? 1;
+    const below = world.get(Math.floor(this.pos.x), Math.floor(this.pos.y - 0.05 * this.gravityDir), Math.floor(this.pos.z));
+    const atBody = world.get(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.8), Math.floor(this.pos.z));
+    this.inWater = below === BLOCK.WATER || atBody === BLOCK.WATER || (env.tide ?? -Infinity) > this.pos.y + 0.5;
+    this.inLava = below === BLOCK.LAVA || world.lava(Math.floor(this.pos.x), Math.floor(this.pos.y + 0.2), Math.floor(this.pos.z));
+
+    const forward = input.axis('forward');
+    const strafe = input.axis('strafe');
+    this.sprinting = input.down('ShiftLeft') && this.stamina > 2 && forward > 0;
+    let speed = (this.sprinting ? PLAYER.sprint : PLAYER.walk) * (env.speedScale ?? 1);
+    if (this.inWater) speed *= 0.62;
+    if (this.hunger < 12) speed *= 0.8;
+    if (this.gliding > 0) speed *= 1.25;
+
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    const wishX = (-sin * forward + cos * strafe) * speed;
+    const wishZ = (-cos * forward - sin * strafe) * speed;
+    const accel = this.onGround ? 18 : 9;
+    this.vel.x += (wishX - this.vel.x) * Math.min(1, accel * dt);
+    this.vel.z += (wishZ - this.vel.z) * Math.min(1, accel * dt);
+
+    const jump = input.down('Space');
+    if (this.inWater) {
+      this.vel.y += ((jump ? 4.4 : -2.4) - this.vel.y) * Math.min(1, 6 * dt);
+      this.gliding = 0;
+    } else if (this.gliding > 0) {
+      this.gliding -= dt;
+      this.vel.y += (-2.2 - this.vel.y) * Math.min(1, 4 * dt);
+    } else {
+      this.vel.y -= PLAYER.gravity * dt * this.gravityDir;
+      if (jump && this.onGround) {
+        this.vel.y = PLAYER.jump * this.gravityDir;
+        this.onGround = false;
+      }
+    }
+    if (this.gravityDir < 0 && this.vel.y > 0) this.vel.y = Math.min(this.vel.y, 8);
+
+    const wasOnGround = this.onGround;
+    this.onGround = false;
+    this.moveAxis(world, 'x', this.vel.x * dt);
+    this.moveAxis(world, 'z', this.vel.z * dt);
+    this.moveAxis(world, 'y', this.vel.y * dt);
+    this.onGround = this.grounded(world);
+    if (!wasOnGround && this.onGround) this.landed();
+    if (!this.onGround && this.fallFrom === null) this.fallFrom = this.pos.y;
+    if (this.onGround && this.vel.y === 0) this.fallFrom = this.fallFrom ?? this.pos.y;
+
+    // Stamina, hunger, damage and a little regen.
+    if (this.sprinting && (Math.abs(this.vel.x) + Math.abs(this.vel.z) > 1)) {
+      this.stamina = Math.max(0, this.stamina - PLAYER.staminaDrain * dt);
+    } else {
+      this.stamina = Math.min(PLAYER.maxStamina, this.stamina + PLAYER.staminaRegen * dt);
+    }
+    this.hunger = Math.max(0, this.hunger - PLAYER.hungerDrain * dt * (this.sprinting ? 2.2 : 1));
+    if (this.inLava) this.damage(16 * dt, 'chaos lava');
+    if (this.hurtTimer > 0) this.hurtTimer -= dt;
+    if (this.onGround && this.hunger > 60) this.health = Math.min(PLAYER.maxHealth, this.health + 1.5 * dt);
+    this.bob += dt * (Math.abs(this.vel.x) + Math.abs(this.vel.z)) * 1.7;
+  }
+
+  /** Apply damage with a short invulnerability window. Returns true if it hurt. */
+  damage(amount, source = 'chaos') {
+    if (amount <= 0 || this.hurtTimer > 0) return false;
     this.health = Math.max(0, this.health - amount);
-    this.lastCause = cause;
-    if (amount > 1) this.hurtTimer = PLAYER.hurtCooldown;
-    if (this.health <= 0) this.dead = true;
+    this.hurtTimer = PLAYER.hurtCooldown;
+    this.lastDamage = { amount, source };
+    return true;
   }
 
   heal(amount) {
     this.health = Math.min(PLAYER.maxHealth, this.health + amount);
   }
 
-  /** True when the block at (x, y, z) would overlap the player's body. */
-  overlapsBlock(x, y, z) {
-    return (
-      this.pos.x + HALF > x && this.pos.x - HALF < x + 1 &&
-      this.pos.y + PLAYER.height > y && this.pos.y < y + 1 &&
-      this.pos.z + HALF > z && this.pos.z - HALF < z + 1
-    );
+  /** Voxel raycast along the view: the first block and the face it was hit from. */
+  raycast(world, reach = PLAYER.reach) {
+    const dir = this.forward();
+    const eye = { x: this.pos.x, y: this.eyeY, z: this.pos.z };
+    const step = 0.045;
+    let last = { x: Math.floor(eye.x), y: Math.floor(eye.y), z: Math.floor(eye.z) };
+    for (let t = 0; t <= reach; t += step) {
+      const x = Math.floor(eye.x + dir.x * t);
+      const y = Math.floor(eye.y + dir.y * t);
+      const z = Math.floor(eye.z + dir.z * t);
+      if (x === last.x && y === last.y && z === last.z) continue;
+      const id = world.get(x, y, z);
+      if (id !== BLOCK.AIR && BLOCKS[id].solid) {
+        return { x, y, z, nx: last.x, ny: last.y, nz: last.z, id };
+      }
+      last = { x, y, z };
+    }
+    return null;
   }
 
-  /** Distance from the eye to a point (used to decide what the camera faces). */
-  distanceTo(x, y, z) {
-    return this.eye.distanceTo(new THREE.Vector3(x + 0.5, y + 0.5, z + 0.5));
-  }
-
-  faceBlock(x, y, z) {
-    const eye = this.eye;
-    const dx = x + 0.5 - eye.x;
-    const dy = y + 0.5 - eye.y;
-    const dz = z + 0.5 - eye.z;
-    return new THREE.Vector3(dx, dy, dz).normalize().dot(this.look()) > 0.55;
+  /** Where a block would be placed: adjacent to the hit face. */
+  placeSpot(world, hit) {
+    if (!hit) return null;
+    const x = hit.x + (hit.nx - hit.x);
+    const y = hit.y + (hit.ny - hit.y);
+    const z = hit.z + (hit.nz - hit.z);
+    if (x < 0 || y < 0 || z < 0) return null;
+    const id = world.get(x, y, z);
+    if (id !== BLOCK.AIR && !BLOCKS[id].fluid) return null;
+    return { x, y, z };
   }
 }
-
-export { BLOCK };

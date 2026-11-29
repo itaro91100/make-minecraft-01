@@ -1,378 +1,349 @@
-// The voxel world: one seeded 128×72×128 block volume holding four surface regions arranged around
-// a centre, cave systems and crystal hollows underneath, and floating isles overhead. Player and
-// chaos edits are kept in a change log so a save only stores what differs from the seed.
-import { BLOCK, BLOCKS, WORLD_SIZE } from './config.js';
-import { fbm2, hash2, hashInt, noise2, noise3 } from './rng.js';
+// The voxel dimension itself: seeded terrain for ten biomes, caves, ore veins, trees,
+// floating Skyfall Isles, and a mutable block array the player can mine and build on.
 
-const { x: SX, y: SY, z: SZ, chunk: CS } = WORLD_SIZE;
-export const WORLD_X = SX;
-export const WORLD_Y = SY;
-export const WORLD_Z = SZ;
-export const CHUNK = CS;
+import { WORLD, BLOCK, BLOCKS, BIOMES } from './config.js';
+import { seeded, hills, value2, value3, lattice, clamp } from './rng.js';
 
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const { sx: SX, sy: SY, sz: SZ, chunk: CHUNK, sea: SEA } = WORLD;
 
-export class World {
-  constructor(seed) {
-    this.seed = seed >>> 0;
-    this.data = new Uint8Array(SX * SY * SZ);
-    this.heights = new Uint8Array(SX * SZ);
-    this.lavaLevel = 0;
-    this.changes = new Map();
-    this.dirty = new Set();
-    this.spawn = { x: SX / 2, y: 0, z: SZ / 2 };
-    this.generate();
+/** Flat array index. */
+export const idx = (x, y, z) => x + z * SX + y * SX * SZ;
+
+/** Minimum distance from the map centre that counts as "the wild". */
+const SPAWN_RADIUS = 13;
+
+/** Pick a biome from temperature, moisture and a little chaos. */
+function biomeAtPoint(x, z, seed) {
+  const temp = value2(x * 0.014, z * 0.014, seed + 3);
+  const wet = value2(x * 0.011 + 40, z * 0.011 - 20, seed + 9);
+  const wild = value2(x * 0.02 - 80, z * 0.02 + 60, seed + 17);
+  if (wild > 0.86) return 6; // obsidian spires
+  if (wild > 0.79 && wet < 0.4) return 8; // chaos scar
+  if (temp < 0.22) return wet > 0.5 ? 7 : 2; // aurora tundra / frostpeak
+  if (temp < 0.42) return wet > 0.55 ? 4 : 2;
+  if (temp > 0.76) return wet > 0.45 ? 3 : 1; // emberfall / dunes
+  if (wet > 0.68) return 4; // marsh
+  if (temp > 0.58) return 1;
+  if (wild < 0.18) return 5; // crystal caverns country
+  return 0; // verdant hollow
+}
+
+/** Height of the land at a column, before caves and decoration. */
+function heightAt(x, z, seed, biomeIndex) {
+  const biome = BIOMES[biomeIndex];
+  const n = hills(x * 0.033, z * 0.033, seed);
+  let h = biome.base + (n - 0.5) * 2 * biome.amp;
+  if (biomeIndex === 2 || biomeIndex === 7) {
+    h += Math.pow(value2(x * 0.018, z * 0.018, seed + 41), 4) * 22;
   }
-
-  index(x, y, z) {
-    return x + z * SX + y * SX * SZ;
+  if (biomeIndex === 1) h += Math.sin(x * 0.13 + z * 0.04) * 2.2 + Math.sin(z * 0.11) * 1.8;
+  if (biomeIndex === 6) h += Math.pow(value2(x * 0.09, z * 0.09, seed + 61), 3) * 16;
+  const dx = x - SX / 2;
+  const dz = z - SZ / 2;
+  const dist = Math.hypot(dx, dz);
+  if (dist < SPAWN_RADIUS + 4) {
+    const t = clamp((dist - 4) / SPAWN_RADIUS, 0, 1);
+    h = 28 * (1 - t) + h * t;
   }
+  return clamp(Math.round(h), 4, SY - 14);
+}
 
-  get(x, y, z) {
-    if (x < 0 || x >= SX || z < 0 || z >= SZ) return BLOCK.BEDROCK;
-    if (y < 0) return BLOCK.BEDROCK;
-    if (y >= SY) return BLOCK.AIR;
-    return this.data[this.index(x, y, z)];
-  }
-
-  set(x, y, z, id, record = true) {
-    if (x < 0 || x >= SX || y < 0 || y >= SY || z < 0 || z >= SZ) return;
-    const i = this.index(x, y, z);
-    if (this.data[i] === id) return;
-    this.data[i] = id;
-    if (record) this.changes.set(`${x},${y},${z}`, id);
-    this.markDirty(x, z);
-  }
-
-  markDirty(x, z) {
-    const cx = clamp(Math.floor(x / CS), 0, Math.ceil(SX / CS) - 1);
-    const cz = clamp(Math.floor(z / CS), 0, Math.ceil(SZ / CS) - 1);
-    this.dirty.add(`${cx},${cz}`);
-    // Edges can show a face on the neighbour chunk too.
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nx = clamp(Math.floor((x + dx) / CS), 0, Math.ceil(SX / CS) - 1);
-      const nz = clamp(Math.floor((z + dz) / CS), 0, Math.ceil(SZ / CS) - 1);
-      if (nx !== cx || nz !== cz) this.dirty.add(`${nx},${nz}`);
-    }
-  }
-
-  isSolid(x, y, z) {
-    const b = BLOCKS[this.get(x, y, z)];
-    return b.solid;
-  }
-
-  isFluid(x, y, z) {
-    return BLOCKS[this.get(x, y, z)].fluid;
-  }
-
-  heightAt(x, z) {
-    if (x < 0 || x >= SX || z < 0 || z >= SZ) return 0;
-    return this.heights[x + z * SX];
-  }
-
-  /** The topmost non-air block in a column (for spawns and sky effects). */
-  columnTop(x, z) {
-    for (let y = SY - 1; y >= 0; y -= 1) if (this.get(x, y, z) !== BLOCK.AIR) return y;
-    return 0;
-  }
-
-  /** Which region a point belongs to, for the HUD and the sky. */
-  regionAt(x, y, z) {
-    if (y < 20 && this.hasCrystalHollowNear(x, y, z)) return 'hollow';
-    if (y > 42 && this.get(x, y, z) !== BLOCK.AIR) return 'sky';
-    const dx = x - SX / 2;
-    const dz = z - SZ / 2;
-    const dist = Math.hypot(dx, dz);
-    if (dist < 34) return 'forest';
-    const angle = Math.atan2(dz, dx);
-    const wobble = (noise2(x * 0.02, z * 0.02, this.seed + 77) - 0.5) * 0.5;
-    const a = angle + wobble;
-    if (a > -Math.PI / 4 && a <= Math.PI / 4) return 'desert';
-    if (a > Math.PI / 4 && a <= (3 * Math.PI) / 4) return 'ember';
-    if (a > (-3 * Math.PI) / 4 && a <= -Math.PI / 4) return 'frost';
-    return 'forest';
-  }
-
-  hasCrystalHollowNear(x, y, z) {
-    return noise3(x * 0.07, y * 0.09, z * 0.07, this.seed + 303) > 0.66;
-  }
-
-  biomeAt(x, z) {
-    return this.regionAt(x, 40, z);
-  }
-
-  generate() {
-    const seed = this.seed;
-    const heights = this.heights;
-    const data = this.data;
-
-    // ---- terrain columns -------------------------------------------------
-    for (let z = 0; z < SZ; z += 1) {
-      for (let x = 0; x < SX; x += 1) {
-        const region = this.biomeAt(x, z);
-        const rise = fbm2(x * 0.026, z * 0.026, seed + 1);
-        const detail = fbm2(x * 0.08, z * 0.08, seed + 2);
-        let h;
-        if (region === 'desert') h = 22 + rise * 5 + detail * 2;
-        else if (region === 'frost') h = 24 + Math.pow(rise, 1.4) * 18 + detail * 3;
-        else if (region === 'ember') h = 21 + rise * 8 + detail * 2;
-        else h = 23 + rise * 7 + detail * 2.5;
-        h = Math.round(clamp(h, 8, 48));
-        heights[x + z * SX] = h;
-
-        for (let y = 0; y <= h; y += 1) {
-          let id = BLOCK.STONE;
-          const depth = h - y;
-          if (region === 'forest') {
-            if (depth === 0) id = BLOCK.GRASS;
-            else if (depth < 4) id = BLOCK.DIRT;
-            else if (depth === 4 && hash2(x, z, 5) > 0.82) id = BLOCK.MOSS;
-          } else if (region === 'desert') {
-            if (depth < 4) id = BLOCK.SAND;
-            else if (depth < 8) id = BLOCK.SANDSTONE;
-          } else if (region === 'frost') {
-            if (depth === 0) id = BLOCK.SNOW;
-            else if (depth < 3) id = BLOCK.ICE;
-            else if (depth < 6) id = BLOCK.SNOW;
-          } else if (region === 'ember') {
-            if (depth === 0) id = BLOCK.BASALT;
-            else if (depth < 3) id = BLOCK.BASALT;
-            else if (depth === 3 && hash2(x, z, 8) > 0.7) id = BLOCK.OBSIDIAN;
-          }
-          if (y === 0) id = BLOCK.BEDROCK;
-          data[this.index(x, y, z)] = id;
-        }
+/** One tree, written straight into the block array. */
+function plantTree(world, x, z, ground, kind, rand) {
+  const put = (bx, by, bz, id, replace = false) => {
+    if (bx < 1 || bx >= SX - 1 || bz < 1 || bz >= SZ - 1 || by < 0 || by >= SY) return;
+    const i = idx(bx, by, bz);
+    if (replace || world.blocks[i] === BLOCK.AIR) world.blocks[i] = id;
+  };
+  if (kind === 'mushroom') {
+    const h = 4 + Math.floor(rand() * 3);
+    for (let y = 1; y <= h; y += 1) put(x, ground + y, z, BLOCK.MOSS);
+    for (let dx = -2; dx <= 2; dx += 1) {
+      for (let dz = -2; dz <= 2; dz += 1) {
+        if (Math.abs(dx) + Math.abs(dz) > 3) continue;
+        put(x + dx, ground + h, z + dz, BLOCK.CRYSTAL);
+        if (Math.abs(dx) + Math.abs(dz) < 2) put(x + dx, ground + h + 1, z + dz, BLOCK.CRYSTAL);
       }
     }
-
-    // ---- caves, lava and crystal veins ----------------------------------
-    for (let z = 0; z < SZ; z += 1) {
-      for (let x = 0; x < SX; x += 1) {
-        const h = heights[x + z * SX];
-        const region = this.biomeAt(x, z);
-        const floor = h - 2;
-        for (let y = 2; y < floor; y += 1) {
-          const tunnel = noise3(x * 0.072, y * 0.13, z * 0.072, seed + 11);
-          const chamber = noise3(x * 0.036, y * 0.08, z * 0.036, seed + 12);
-          const deepHollow = y < Math.min(18, h - 6) && noise3(x * 0.05, y * 0.1, z * 0.05, seed + 13) > 0.55;
-          if (tunnel > 0.63 || (chamber > 0.72 && y < h - 5) || deepHollow) {
-            let fill = BLOCK.AIR;
-            if (y <= 11 || (region === 'ember' && y <= 17)) fill = BLOCK.LAVA;
-            data[this.index(x, y, z)] = fill;
-          } else if (y < 20 && noise3(x * 0.14, y * 0.18, z * 0.14, seed + 14) > 0.8) {
-            data[this.index(x, y, z)] = BLOCK.CRYSTAL;
-          } else if (y < 24 && noise3(x * 0.1, y * 0.15, z * 0.1, seed + 15) > 0.86) {
-            data[this.index(x, y, z)] = BLOCK.GLOWSTONE;
-          }
-        }
-        // Lava pools in the ember wastes and scattered across the deep.
-        if (region === 'ember' && h < 27) {
-          for (let y = h; y > h - 2; y -= 1) data[this.index(x, y, z)] = BLOCK.LAVA;
-        }
-      }
-    }
-
-    // ---- trees, spikes, crystals on the surface --------------------------
-    for (let z = 2; z < SZ - 2; z += 5) {
-      for (let x = 2; x < SX - 2; x += 5) {
-        const region = this.biomeAt(x, z);
-        const h = heights[x + z * SX];
-        if (this.get(x, h, z) === BLOCK.AIR) continue;
-        const roll = hash2(x, z, seed + 31);
-        if (Math.hypot(x - SX / 2, z - SZ / 2) < 14) continue;
-        if (region === 'forest' && roll > 0.52) {
-          this.growTree(x, h + 1, z, 5 + Math.floor(hash2(x, z, 32) * 3));
-        } else if (region === 'frost' && roll > 0.86) {
-          const tall = 3 + Math.floor(hash2(x, z, 33) * 4);
-          for (let i = 1; i <= tall; i += 1) this.setRaw(x, h + i, z, BLOCK.ICE);
-        } else if (region === 'desert' && roll > 0.93) {
-          for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) {
-            if (this.get(x + dx, h + 1, z + dz) === BLOCK.AIR) this.setRaw(x + dx, h + 3, z + dz, BLOCK.DUNE_MARK ?? BLOCK.SANDSTONE);
-          }
-          this.setRaw(x, h + 1, z, BLOCK.SANDSTONE);
-          this.setRaw(x, h + 2, z, BLOCK.SANDSTONE);
-        } else if (region === 'ember' && roll > 0.9) {
-          this.setRaw(x, h + 1, z, BLOCK.OBSIDIAN);
-          this.setRaw(x, h + 2, z, BLOCK.EMBER);
-        }
-      }
-    }
-
-    // ---- floating islands ----------------------------------------------
-    for (let z = 8; z < SZ - 8; z += 7) {
-      for (let x = 8; x < SX - 8; x += 7) {
-        if (hash2(x, z, seed + 41) < 0.62) continue;
-        const shape = fbm2(x * 0.05, z * 0.05, seed + 42);
-        if (shape < 0.54) continue;
-        const distFromSpawn = Math.hypot(x - SX / 2, z - SZ / 2);
-        if (distFromSpawn < 32) continue;
-        const baseY = 58 + Math.floor(fbm2(x * 0.04, z * 0.04, seed + 43) * 7);
-        const radius = 4 + Math.floor(hash2(x, z, seed + 44) * 3);
-        this.buildIsland(x, baseY, z, radius, hash2(x, z, seed + 45));
-      }
-    }
-
-    // ---- spawn ----------------------------------------------------------
-    const sx = SX >> 1;
-    const sz = SZ >> 1;
-    let sy = this.columnTop(sx, sz) + 1;
-    for (let i = 0; i < 40 && this.get(sx, sy, sz) !== BLOCK.AIR; i += 1) sy += 1;
-    this.spawn = { x: sx + 0.5, y: sy + 1, z: sz + 0.5 };
-
-    // Clear a sheltered clearing at spawn so the first view is readable.
-    for (let dx = -6; dx <= 6; dx += 1) {
-      for (let dz = -6; dz <= 6; dz += 1) {
-        const dist = Math.hypot(dx, dz);
-        for (let dy = 0; dy < 5; dy += 1) {
-          if (dy > 0 || dist > 1.5) this.setRaw(sx + dx, sy - 1 + dy, sz + dz, BLOCK.AIR);
-          if (dy > 0 && dist < 3.5) this.setRaw(sx + dx, sy - 1 + dy, sz + dz, BLOCK.AIR);
-        }
-      }
-    }
-    this.setRaw(sx + 3, sy - 1, sz, BLOCK.GLOWSTONE);
-    this.setRaw(sx - 3, sy - 1, sz, BLOCK.GLOWSTONE);
-    this.setRaw(sx, sy - 1, sz + 3, BLOCK.GLOWSTONE);
-    this.setRaw(sx, sy - 1, sz - 3, BLOCK.GLOWSTONE);
+    return;
   }
-
-  setRaw(x, y, z, id) {
-    if (x < 0 || x >= SX || y < 0 || y >= SY || z < 0 || z >= SZ) return;
-    this.data[this.index(x, y, z)] = id;
-  }
-
-  growTree(x, y, z, height) {
-    for (let i = 0; i < height; i += 1) {
-      const id = i === height - 1 ? BLOCK.LOG : BLOCK.LOG;
-      this.setRaw(x, y + i, z, id);
+  if (kind === 'crystal') {
+    for (let i = 0; i < 4; i += 1) {
+      const ox = Math.round((rand() - 0.5) * 4);
+      const oz = Math.round((rand() - 0.5) * 4);
+      const h = 2 + Math.floor(rand() * 4);
+      for (let y = 1; y <= h; y += 1) put(x + ox, ground + y, z + oz, BLOCK.CRYSTAL);
     }
-    const crownY = y + height - 2;
-    for (let dy = 0; dy < 3; dy += 1) {
-      const r = dy === 2 ? 1 : 2;
-      for (let dx = -r; dx <= r; dx += 1) {
-        for (let dz = -r; dz <= r; dz += 1) {
-          if (Math.abs(dx) === r && Math.abs(dz) === r && r > 1) continue;
-          if (dx === 0 && dz === 0 && dy < 2) continue;
-          if (this.get(x + dx, crownY + dy, z + dz) === BLOCK.AIR) {
-            this.setRaw(x + dx, crownY + dy, z + dz, BLOCK.LEAVES);
-          }
-        }
+    return;
+  }
+  if (kind === 'spire') {
+    const h = 7 + Math.floor(rand() * 8);
+    for (let y = 1; y <= h; y += 1) {
+      put(x, ground + y, z, BLOCK.OBSIDIAN);
+      if (y > h - 4) put(x, ground + y, z + (y % 2 ? 1 : -1), BLOCK.PORTAL);
+    }
+    return;
+  }
+  const trunk = kind === 'pine' ? 5 + Math.floor(rand() * 4) : 3 + Math.floor(rand() * 3);
+  for (let y = 1; y <= trunk; y += 1) put(x, ground + y, z, BLOCK.LOG);
+  if (kind === 'palm') {
+    for (let dx = -2; dx <= 2; dx += 1) {
+      for (let dz = -2; dz <= 2; dz += 1) {
+        if (Math.abs(dx) + Math.abs(dz) <= 2) put(x + dx, ground + trunk, z + dz, BLOCK.LEAVES);
       }
     }
-    this.setRaw(x, y + height, z, BLOCK.LEAVES);
+    return;
   }
-
-  buildIsland(cx, cy, cz, radius, roll) {
-    const thickness = 3 + Math.floor(roll * 4);
-    for (let dx = -radius; dx <= radius; dx += 1) {
-      for (let dz = -radius; dz <= radius; dz += 1) {
-        const d = Math.hypot(dx, dz) / radius;
-        if (d > 1) continue;
-        const top = cy + Math.round((1 - d) * 2);
-        const bot = cy - thickness - Math.round((1 - d) * (2 + roll * 3));
-        for (let y = bot; y <= top; y += 1) {
-          if (y < cy - thickness) continue;
-          let id = BLOCK.STONE;
-          if (y === top) id = d < 0.7 ? BLOCK.GRASS : BLOCK.MOSS;
-          else if (y > top - 2) id = BLOCK.DIRT;
-          else if (y === bot) id = BLOCK.CRYSTAL;
-          this.setRaw(cx + dx, y, cz + dz, id);
-        }
-        if (hash2(cx + dx, cz + dz, 61) > 0.93) this.setRaw(cx + dx, top + 1, cz + dz, BLOCK.GLOWSTONE);
-      }
-    }
-    if (roll > 0.55) {
-      this.growTree(cx, cy + 3, cz, 3);
-      this.setRaw(cx, cy + 2, cz, BLOCK.LOG);
-    }
+  if (kind === 'charred') {
+    put(x, ground + trunk, z, BLOCK.EMBER);
+    for (let dx = -1; dx <= 1; dx += 1) put(x + dx, ground + trunk + 1, z, BLOCK.LEAVES);
+    return;
   }
-
-  /** Sphere blast: removes blocks around a point, leaving a crater floor. */
-  blast(cx, cy, cz, radius, floorId = BLOCK.OBSIDIAN, treasureId = null) {
-    const r = Math.ceil(radius);
+  const crown = kind === 'pine' ? 3 : 2;
+  for (let dy = -1; dy <= crown; dy += 1) {
+    const r = dy >= crown - 1 ? 1 : 2;
     for (let dx = -r; dx <= r; dx += 1) {
-      for (let dy = -r; dy <= r; dy += 1) {
-        for (let dz = -r; dz <= r; dz += 1) {
-          const d = Math.hypot(dx, dy, dz);
-          const x = Math.floor(cx + dx);
-          const y = Math.floor(cy + dy);
-          const z = Math.floor(cz + dz);
-          if (d <= radius && this.get(x, y, z) !== BLOCK.BEDROCK) {
-            this.set(x, y, z, BLOCK.AIR);
-          } else if (d <= radius + 1.2 && d > radius && this.get(x, y, z) !== BLOCK.AIR && this.get(x, y, z) !== BLOCK.BEDROCK) {
-            this.set(x, y, z, floorId);
-          }
-        }
+      for (let dz = -r; dz <= r; dz += 1) {
+        if (Math.abs(dx) === r && Math.abs(dz) === r && rand() > 0.35) continue;
+        put(x + dx, ground + trunk + dy, z + dz, BLOCK.LEAVES);
       }
-    }
-    if (treasureId !== null) {
-      for (let i = 0; i < 3; i += 1) {
-        const x = Math.floor(cx) + (i - 1) * 2;
-        const z = Math.floor(cz) + (i % 2 ? 1 : -1);
-        const y = this.columnTop(x, z) + 1;
-        this.set(x, y, z, treasureId);
-      }
-    }
-  }
-
-  /** A fast DDA voxel ray. Returns the first block hit, its face normal and distance. */
-  raycast(origin, direction, maxDist = 6) {
-    return raycastVoxels(this, origin, direction, maxDist);
-  }
-
-  serialize() {
-    return {
-      seed: this.seed,
-      lavaLevel: this.lavaLevel,
-      changes: Array.from(this.changes.entries()),
-    };
-  }
-
-  applySave(save) {
-    this.lavaLevel = save.lavaLevel ?? 0;
-    for (const [key, id] of save.changes ?? []) {
-      const [x, y, z] = key.split(',').map(Number);
-      this.set(x, y, z, id, false);
-      this.changes.set(key, id);
     }
   }
 }
 
-/** The DDA voxel ray shared by the world and the trial arenas. */
-export function raycastVoxels(world, origin, direction, maxDist = 6) {
-    let x = Math.floor(origin.x);
-    let y = Math.floor(origin.y);
-    let z = Math.floor(origin.z);
-    const stepX = Math.sign(direction.x) || 0;
-    const stepY = Math.sign(direction.y) || 0;
-    const stepZ = Math.sign(direction.z) || 0;
-    const tDeltaX = stepX !== 0 ? Math.abs(1 / direction.x) : Infinity;
-    const tDeltaY = stepY !== 0 ? Math.abs(1 / direction.y) : Infinity;
-    const tDeltaZ = stepZ !== 0 ? Math.abs(1 / direction.z) : Infinity;
-    let tMaxX = stepX !== 0 ? ((stepX > 0 ? x + 1 - origin.x : origin.x - x) / Math.abs(direction.x)) : Infinity;
-    let tMaxY = stepY !== 0 ? ((stepY > 0 ? y + 1 - origin.y : origin.y - y) / Math.abs(direction.y)) : Infinity;
-    let tMaxZ = stepZ !== 0 ? ((stepZ > 0 ? z + 1 - origin.z : origin.z - z) / Math.abs(direction.z)) : Infinity;
-    let normal = [0, 0, 0];
-    for (let i = 0; i < 256; i += 1) {
-      const id = world.get(x, y, z);
-      if (id !== BLOCK.AIR && !BLOCKS[id].fluid) {
-        return { x, y, z, id, nx: normal[0], ny: normal[1], nz: normal[2], dist: Math.min(tMaxX, tMaxY, tMaxZ) };
-      }
-      if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-        if (tMaxX > maxDist) break;
-        x += stepX;
-        normal = [-stepX, 0, 0];
-        tMaxX += tDeltaX;
-      } else if (tMaxY < tMaxZ) {
-        if (tMaxY > maxDist) break;
-        y += stepY;
-        normal = [0, -stepY, 0];
-        tMaxY += tDeltaY;
-      } else {
-        if (tMaxZ > maxDist) break;
-        z += stepZ;
-        normal = [0, 0, -stepZ];
-        tMaxZ += tDeltaZ;
+/** A floating island with a grass crown, stone underside and a waterfall. */
+function buildSkyIsland(world, cx, cz, top, radius, rand) {
+  const set = (x, y, z, id, onlyAir = false) => {
+    if (x < 0 || x >= SX || z < 0 || z >= SZ || y < 1 || y >= SY) return;
+    const i = idx(x, y, z);
+    if (onlyAir && world.blocks[i] !== BLOCK.AIR) return;
+    world.blocks[i] = id;
+  };
+  const depth = 3 + Math.floor(rand() * 3);
+  for (let dx = -radius; dx <= radius; dx += 1) {
+    for (let dz = -radius; dz <= radius; dz += 1) {
+      const d = Math.hypot(dx, dz) / radius;
+      if (d > 1) continue;
+      const thickness = Math.ceil((1 - d * d) * depth) + 2;
+      for (let k = 0; k < thickness; k += 1) {
+        const y = top - k;
+        if (y < 6) continue;
+        const id = k === 0 ? BLOCK.GRASS : k < 2 ? BLOCK.DIRT : k === thickness - 1 ? BLOCK.CLOUD : BLOCK.STONE;
+        set(cx + dx, y, cz + dz, id, true);
       }
     }
-    return null;
+  }
+  // Trees and a glowstone crown.
+  const trees = 1 + Math.floor(rand() * 3);
+  for (let i = 0; i < trees; i += 1) {
+    const tx = cx + Math.round((rand() - 0.5) * radius * 1.2);
+    const tz = cz + Math.round((rand() - 0.5) * radius * 1.2);
+    if (Math.hypot(tx - cx, tz - cz) < radius * 0.8) plantTree(world, tx, tz, top, 'oak', rand);
+  }
+  // A waterfall pouring off one edge into the open air.
+  const edge = Math.floor(rand() * 4);
+  const wx = cx + (edge === 0 ? radius : edge === 1 ? -radius : Math.round((rand() - 0.5) * radius));
+  const wz = cz + (edge === 2 ? radius : edge === 3 ? -radius : Math.round((rand() - 0.5) * radius));
+  for (let y = top; y > top - (8 + Math.floor(rand() * 10)); y -= 1) set(wx, y, wz, BLOCK.WATER, true);
+  set(wx, top, wz, BLOCK.GLOWSTONE, true);
+  return { x: cx, y: top, z: cz, r: radius };
+}
+
+/** The world: a flat Uint8Array of block ids plus its seed, heights and biome map. */
+export class World {
+  constructor(seed) {
+    this.seed = seed >>> 0;
+    this.sea = SEA;
+    this.blocks = new Uint8Array(SX * SY * SZ);
+    this.heights = new Int16Array(SX * SZ);
+    this.biomes = new Uint8Array(SX * SZ);
+    this.edits = new Map();
+    this.isles = [];
+    this.generate();
+  }
+
+  /** Grow the whole dimension once. */
+  generate() {
+    const rand = seeded(this.seed);
+    const seed = this.seed;
+    for (let z = 0; z < SZ; z += 1) {
+      for (let x = 0; x < SX; x += 1) {
+        const bi = biomeAtPoint(x, z, seed);
+        const biome = BIOMES[bi];
+        const h = heightAt(x, z, seed, bi);
+        this.biomes[x + z * SX] = bi;
+        this.heights[x + z * SX] = h;
+        for (let y = 0; y <= h; y += 1) {
+          let id;
+          if (y === 0) id = BLOCK.BEDROCK;
+          else if (y < h - 3) id = BLOCK.STONE;
+          else if (y < h) id = biome.filler;
+          else id = biome.ground;
+          if (bi === 2 && y === h) id = BLOCK.SNOW;
+          if (bi === 6 && y === h) id = BLOCK.OBSIDIAN;
+          this.blocks[idx(x, y, z)] = id;
+        }
+        if (h < SEA) {
+          for (let y = h + 1; y <= SEA; y += 1) this.blocks[idx(x, y, z)] = BLOCK.WATER;
+        }
+        // Caves: two noise fields cut winding pockets through the stone.
+        for (let y = 4; y < Math.min(h - 2, SY - 10); y += 1) {
+          const cave = value3(x * 0.09, y * 0.12, z * 0.09, seed + 71);
+          const tunnel = value3(x * 0.05 + 9, y * 0.16, z * 0.05 - 4, seed + 73);
+          if (cave > 0.63 || tunnel > 0.7) this.blocks[idx(x, y, z)] = BLOCK.AIR;
+        }
+        // Ore veins and crystal pockets.
+        for (let y = 3; y < h; y += 1) {
+          const i = idx(x, y, z);
+          if (this.blocks[i] !== BLOCK.STONE) continue;
+          const r = lattice(x * 7 + y, z * 5 - y, seed + 101);
+          if (r > 0.988) this.blocks[i] = BLOCK.CRYSTAL;
+          else if (r > 0.975 && (bi === 8 || y < 12)) this.blocks[i] = BLOCK.STARMETAL;
+          else if (r > 0.962 && (bi === 1 || bi === 5)) this.blocks[i] = BLOCK.GOLD;
+          else if (r > 0.95 && y < 9) this.blocks[i] = BLOCK.LAVA;
+        }
+        // Surface props: glowing shards, embers and caches.
+        const prop = lattice(x, z, seed + 211);
+        if (prop > 0.985) this.blocks[idx(x, h + 1, z)] = biome.props[0] ?? BLOCK.GLOWSTONE;
+        else if (prop > 0.97) this.blocks[idx(x, h + 1, z)] = biome.props[1] ?? BLOCK.CRYSTAL;
+        else if (prop > 0.962 && bi === 8) this.blocks[idx(x, h + 1, z)] = BLOCK.EMBER;
+      }
+    }
+    // Trees, kept off the spawn clearing.
+    for (let z = 3; z < SZ - 3; z += 1) {
+      for (let x = 3; x < SX - 3; x += 1) {
+        const bi = this.biomes[x + z * SX];
+        const biome = BIOMES[bi];
+        const h = this.heights[x + z * SX];
+        const dist = Math.hypot(x - SX / 2, z - SZ / 2);
+        if (dist < SPAWN_RADIUS + 2) continue;
+        if (this.blocks[idx(x, h, z)] === BLOCK.WATER) continue;
+        if (lattice(x * 3, z * 3, seed + 307) < biome.trees) plantTree(this, x, z, h, biome.tree, rand);
+      }
+    }
+    // Skyfall Isles, floating above the surface.
+    const isles = 12 + Math.floor(rand() * 5);
+    for (let i = 0; i < isles; i += 1) {
+      const cx = 14 + Math.floor(rand() * (SX - 28));
+      const cz = 14 + Math.floor(rand() * (SZ - 28));
+      const top = 38 + Math.floor(rand() * (SY - 48));
+      const radius = 3 + Math.floor(rand() * 5);
+      this.isles.push(buildSkyIsland(this, cx, cz, top, radius, rand));
+    }
+    // A ring of tall portal stones at the spawn camp, part of every world.
+    this.carveCamp();
+  }
+
+  /** Clear and flatten a small camp around the centre, with an altar. */
+  carveCamp() {
+    const cx = SX >> 1;
+    const cz = SZ >> 1;
+    const y = 28;
+    for (let dx = -SPAWN_RADIUS - 2; dx <= SPAWN_RADIUS + 2; dx += 1) {
+      for (let dz = -SPAWN_RADIUS - 2; dz <= SPAWN_RADIUS + 2; dz += 1) {
+        const d = Math.hypot(dx, dz);
+        if (d > SPAWN_RADIUS + 2) continue;
+        const x = cx + dx;
+        const z = cz + dz;
+        const top = d < 6 ? y : Math.round(y + (d - 6) * 0.25);
+        for (let yy = top + 1; yy < SY; yy += 1) this.blocks[idx(x, yy, z)] = BLOCK.AIR;
+        for (let yy = 1; yy <= top; yy += 1) {
+          this.blocks[idx(x, yy, z)] = yy === top ? (d < 11 ? BLOCK.PLANK : BLOCK.GRASS) : yy > top - 3 ? BLOCK.DIRT : BLOCK.STONE;
+        }
+        this.heights[x + z * SX] = top;
+        this.biomes[x + z * SX] = 0;
+      }
+    }
+    // Altar dais and four portal stones.
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) this.setRaw(cx + dx, y + 1, cz + dz, BLOCK.BRICK);
+    }
+    this.setRaw(cx, y + 2, cz, BLOCK.STARMETAL);
+    this.setRaw(cx, y + 3, cz, BLOCK.CRYSTAL);
+    for (const [ox, oz] of [[-7, -5], [7, -5], [-7, 6], [7, 6]]) {
+      for (let k = 1; k <= 3; k += 1) this.setRaw(cx + ox, y + k, cz + oz, k === 3 ? BLOCK.PORTAL : BLOCK.OBSIDIAN);
+    }
+  }
+
+  /** Write a block without recording an edit (generation and staging). */
+  setRaw(x, y, z, id) {
+    if (x < 0 || x >= SX || y < 0 || y >= SY || z < 0 || z >= SZ) return;
+    this.blocks[idx(x, y, z)] = id;
+  }
+
+  /** Block id at a point; outside the map reads as air, below it as bedrock. */
+  get(x, y, z) {
+    if (x < 0 || x >= SX || z < 0 || z >= SZ || y >= SY) return BLOCK.AIR;
+    if (y < 0) return BLOCK.BEDROCK;
+    return this.blocks[idx(x, y, z)];
+  }
+
+  /** Whether a block stops the player. */
+  solid(x, y, z) {
+    return BLOCKS[this.get(x, y, z)].solid;
+  }
+
+  /** Whether a block is any fluid. */
+  fluid(x, y, z) {
+    const b = BLOCKS[this.get(x, y, z)];
+    return b.fluid && b.name !== 'Air';
+  }
+
+  /** Whether a block is lava specifically (it hurts). */
+  lava(x, y, z) {
+    return this.get(x, y, z) === BLOCK.LAVA;
+  }
+
+  /** Place or remove a block and remember it for the save file. */
+  set(x, y, z, id) {
+    if (x < 0 || x >= SX || y < 0 || y >= SY || z < 0 || z >= SZ) return false;
+    const i = idx(x, y, z);
+    if (this.blocks[i] === BLOCK.BEDROCK && id !== BLOCK.BEDROCK) return false;
+    this.blocks[i] = id;
+    this.edits.set(`${x},${y},${z}`, id);
+    return true;
+  }
+
+  /** Highest non-air block in a column (the ground you land on). */
+  surfaceY(x, z) {
+    const cx = clamp(x | 0, 0, SX - 1);
+    const cz = clamp(z | 0, 0, SZ - 1);
+    for (let y = SY - 1; y >= 0; y -= 1) {
+      const id = this.blocks[idx(cx, y, cz)];
+      if (id !== BLOCK.AIR && BLOCKS[id].solid) return y;
+    }
+    return 0;
+  }
+
+  biomeIndex(x, z) {
+    const cx = clamp(Math.floor(x), 0, SX - 1);
+    const cz = clamp(Math.floor(z), 0, SZ - 1);
+    return this.biomes[cx + cz * SX];
+  }
+
+  biome(x, z) {
+    return BIOMES[this.biomeIndex(x, z)];
+  }
+
+  /** The biome name with the nearest interesting modifier, for the HUD. */
+  regionName(x, z) {
+    const b = this.biome(x, z);
+    if (Math.hypot(x - SX / 2, z - SZ / 2) < 10) return 'CHAOS CAMP';
+    return b.name;
+  }
+
+  /** Re-apply saved edits after generation. */
+  applyEdits(edits) {
+    if (!edits) return;
+    for (const [key, id] of Object.entries(edits)) {
+      const [x, y, z] = key.split(',').map(Number);
+      this.setRaw(x, y, z, id);
+      this.edits.set(key, id);
+    }
+  }
+
+  /** The edits as a plain object for localStorage. */
+  serializeEdits() {
+    return Object.fromEntries(this.edits);
+  }
 }

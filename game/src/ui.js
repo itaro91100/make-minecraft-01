@@ -1,7 +1,7 @@
-// The screens and panels: title, pause, death, victory, the codex (crafting, pack, missions,
-// achievements, classes) and the trial picker. Buttons are bound once; everything else re-renders
-// from the current progress, so the codex never goes stale.
-import { ACHIEVEMENTS, BLOCKS, CHAOS, CLASSES, RECIPES, TRIALS } from './config.js';
+// The shell around the world: title screen, pause, death, victory, the CODEX panels
+// (crafting, pack, missions, achievements, classes) and the TRIALS picker.
+
+import { BLOCKS, CLASSES, TRIALS, CHAOS_EVENTS, ACHIEVEMENTS, MISSIONS } from './config.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,237 +16,190 @@ export class Ui {
       codex: $('panel-codex'),
       trials: $('panel-trials'),
     };
-    this.bind();
-    this.filledTitle = false;
-  }
-
-  bind() {
+    this.hud = $('hud');
     document.querySelectorAll('[data-action]').forEach((button) => {
-      button.addEventListener('click', () => {
-        this.game.audio.play('ui');
-        this.act(button.dataset.action);
-      });
+      button.addEventListener('click', () => this.act(button.dataset.action, button.dataset));
     });
-    const close = document.createElement('button');
-    close.textContent = '✕ CLOSE';
-    close.className = 'menu-close';
-    close.style.cssText = 'font:inherit;font-size:11px;letter-spacing:2px;padding:8px 14px;background:#1b2635;color:#dfeaff;border:1px solid #33465f;cursor:pointer;';
-    close.addEventListener('click', () => {
-      if (this.game.mode === 'codex') this.game.hideCodex();
-      if (this.game.mode === 'trials') this.game.hideTrials();
+    document.querySelectorAll('[data-trial]').forEach((button) => {
+      button.addEventListener('click', () => this.startTrial(button.dataset.trial));
     });
-    const codex = $('panel-codex');
-    if (codex) codex.appendChild(close);
-  }
-
-  act(action) {
-    const game = this.game;
-    switch (action) {
-      case 'play':
-        this.hidePanels();
-        game.startPlay();
-        break;
-      case 'trials':
-        game.showTrials();
-        break;
-      case 'codex':
-        game.showCodex();
-        break;
-      case 'resume':
-        this.hidePanels();
-        if (game.mode === 'victory') game.setMode('play');
-        else game.resume();
-        break;
-      case 'class':
-        game.showCodex();
-        break;
-      case 'newgame':
-        game.newWorld();
-        game.startPlay();
-        this.hidePanels();
-        break;
-      case 'respawn':
-        this.hidePanels();
-        game.respawn();
-        break;
-      case 'title':
-        game.save();
-        game.setMode('title');
-        this.hidePanels();
-        this.sync();
-        break;
-      default:
-        break;
-    }
-  }
-
-  hidePanels() {
-    this.screens.codex.classList.add('hidden');
-    this.screens.trials.classList.add('hidden');
-    this.screens.pause.classList.add('hidden');
-    this.screens.dead.classList.add('hidden');
-    this.screens.victory.classList.add('hidden');
-  }
-
-  sync() {
-    const mode = this.game.mode;
-    this.screens.title.classList.toggle('hidden', mode !== 'title');
-    this.screens.pause.classList.toggle('hidden', mode !== 'paused');
-    this.screens.dead.classList.toggle('hidden', mode !== 'dead');
-    this.screens.victory.classList.toggle('hidden', mode !== 'victory');
-    this.screens.codex.classList.toggle('hidden', mode !== 'codex');
-    this.screens.trials.classList.toggle('hidden', mode !== 'trials');
-    if (mode === 'title') this.fillTitle();
-    if (mode === 'codex') this.renderCodex();
-    if (mode === 'trials') this.renderTrials();
-  }
-
-  fillTitle() {
-    // A staged screenshot is a fresh world by design, never somebody's save.
-    const save = this.game.ignoreSave ? null : this.game.readSave();
-    const el = $('title-save');
-    if (el) {
-      if (save) {
-        const mined = save.progress?.stats?.mined ?? 0;
-        el.textContent = `SAVE FOUND — Day ${save.day ?? 1}, level ${save.progress?.level ?? 1}, ${mined} block${mined === 1 ? '' : 's'} mined. ENTER THE VERSE continues it.`;
-      } else {
-        el.textContent = 'A fresh world is waiting — four regions, crystal caves and floating isles.';
+    $('panel-codex')?.addEventListener('click', (event) => {
+      const craft = event.target.closest('[data-recipe]');
+      if (craft) {
+        this.game.craft(craft.dataset.recipe);
+        this.refreshCodex();
       }
-    }
-    if (this.filledTitle) return;
-    this.filledTitle = true;
-    const roll = $('event-roll-1');
-    if (!roll) return;
-    const list = CHAOS.events.map((e) => e.name);
-    for (let i = 0; i < list.length; i += 1) {
-      const el2 = $(`event-roll-${i + 1}`);
-      if (el2) el2.textContent = list[i];
-    }
+      const klass = event.target.closest('[data-class]');
+      if (klass) {
+        this.game.setClass(klass.dataset.class);
+        this.refreshCodex();
+      }
+    });
+    this.buildTrials();
+    this.refreshTitle();
+    this.sync();
   }
 
-  showCodex() {
-    this.renderCodex();
-  }
-
-  renderCodex() {
+  /** Dispatch a shell action. */
+  act(action, data = {}) {
     const game = this.game;
-    const progress = game.progress;
-    const recipes = $('recipe-list');
-    recipes.innerHTML = '';
-    for (const recipe of RECIPES) {
-      const button = document.createElement('button');
-      const need = Object.entries(recipe.need).map(([id, n]) => `${BLOCKS[id].name} ×${n}`).join(' + ');
-      const can = Object.entries(recipe.need).every(([id, n]) => progress.count(Number(id)) >= n);
-      button.innerHTML = `${recipe.name}<span class="cost">${need}</span>`;
-      if (!can) button.classList.add('cant');
-      button.addEventListener('click', () => {
-        game.craft(recipe.id);
-        this.renderCodex();
-      });
-      recipes.appendChild(button);
-    }
-
-    const pack = $('pack-list');
-    pack.innerHTML = '';
-    const items = progress.packList();
-    if (!items.length) pack.innerHTML = '<div class="pack-row"><span>Empty pack — go mine.</span></div>';
-    for (const item of items) {
-      const row = document.createElement('div');
-      row.className = 'pack-row';
-      row.style.cursor = 'pointer';
-      row.title = 'Click to put this block in the selected hotbar slot';
-      row.innerHTML = `<span>${item.name}</span><b>×${item.n}</b>`;
-      row.addEventListener('click', () => {
-        const slot = progress.assignToHotbar(item.id);
-        if (slot >= 0) {
-          game.hud.showSlotName(item.name);
-          game.updateHud();
-          this.renderCodex();
-        }
-      });
-      pack.appendChild(row);
-    }
-
-    const missions = $('mission-list');
-    missions.innerHTML = '';
-    for (const mission of progress.missions) {
-      const row = document.createElement('div');
-      row.className = `mission-row${mission.done ? ' done' : ''}`;
-      const pct = Math.min(100, (mission.progress / mission.goal) * 100);
-      row.innerHTML = `<span>${mission.text}</span><span class="bar"><i style="width:${pct}%"></i></span><b>${Math.floor(mission.progress)}/${mission.goal}</b>`;
-      missions.appendChild(row);
-    }
-
-    const achievements = $('achievement-list');
-    achievements.innerHTML = '';
-    for (const achievement of ACHIEVEMENTS) {
-      const row = document.createElement('div');
-      row.className = `mission-row${progress.achievements.has(achievement.id) ? ' done' : ''}`;
-      row.innerHTML = `<span>${achievement.name}</span><b>${progress.achievements.has(achievement.id) ? '✔' : '—'}</b>`;
-      achievements.appendChild(row);
-    }
-
-    const classes = $('class-list');
-    classes.innerHTML = '';
-    for (const cls of CLASSES) {
-      const row = document.createElement('div');
-      row.className = `class-row${progress.classId === cls.id ? ' active' : ''}`;
-      row.style.cursor = 'pointer';
-      row.innerHTML = `<span>${cls.icon} ${cls.name}</span><b>${cls.ability}</b>`;
-      row.title = cls.blurb;
-      row.addEventListener('click', () => {
-        progress.classId = cls.id;
-        game.audio.play('ui');
-        game.hud.toast(`${cls.name} — ${cls.ability}`, 'gold');
-        this.renderCodex();
-        game.updateHud();
-      });
-      classes.appendChild(row);
-    }
-    const blurb = document.createElement('p');
-    blurb.className = 'small';
-    blurb.textContent = progress.classDef().blurb;
-    classes.appendChild(blurb);
-
-    const stats = $('codex-stats');
-    if (stats) {
-      stats.textContent = `Lv ${progress.level} · ${progress.stats.mined} mined · ${progress.stats.placed} placed · ${progress.stats.kills} banished · ${progress.stats.events} chaos survived`;
+    game.audio.init();
+    game.audio.sfx('click');
+    switch (action) {
+      case 'play': game.start(); break;
+      case 'resume': game.resume(); break;
+      case 'pause': game.pause(); break;
+      case 'codex': game.showCodex(); break;
+      case 'trials': game.showTrials(); break;
+      case 'close': game.closePanels(); break;
+      case 'newgame': game.newGame(); break;
+      case 'respawn': game.respawn(); break;
+      case 'title': game.goTitle(); break;
+      case 'class': this.showCodexTab('classes'); break;
+      case 'mute': {
+        const muted = game.audio.toggleMute();
+        game.hud.toast(muted ? 'Sound muted.' : 'Sound on.');
+        break;
+      }
+      default:
+        if (data.trial) this.startTrial(data.trial);
     }
   }
 
-  showTrials() {
-    this.renderTrials();
+  startTrial(id) {
+    this.game.audio.init();
+    this.game.trials.start(id);
+    this.sync();
   }
 
-  renderTrials() {
+  buildTrials() {
     const list = $('trial-list');
     if (!list) return;
     list.innerHTML = '';
-    for (const trial of TRIALS) {
-      const card = document.createElement('div');
+    TRIALS.forEach((trial) => {
+      const card = document.createElement('button');
       card.className = 'trial-card';
-      card.innerHTML = `<div class="tag">${trial.tag}</div><h3>${trial.name}</h3><p>${trial.blurb}</p>`;
-      const button = document.createElement('button');
-      button.textContent = `START · +${trial.rewardXp} XP`;
-      button.style.cssText = 'font:inherit;font-size:12px;font-weight:800;letter-spacing:1px;padding:10px;background:#1b2635;color:#eaf4ff;border:1px solid #33465f;cursor:pointer;';
-      button.addEventListener('click', () => {
-        this.game.audio.play('ui');
-        this.hidePanels();
-        this.game.trials.start(trial.id);
-      });
-      card.appendChild(button);
+      card.style.setProperty('--trial', trial.color);
+      card.innerHTML = `<span class="trial-tag">${trial.tag} · ${trial.time}s</span>
+        <b>${trial.name}</b><p>${trial.blurb}</p><i>+${trial.rewardXp} XP</i>`;
+      card.addEventListener('click', () => this.startTrial(trial.id));
       list.appendChild(card);
+    });
+  }
+
+  /** Show the screen that matches the current mode, hide the rest. */
+  sync() {
+    const mode = this.game.mode;
+    const show = {
+      title: mode === 'title',
+      pause: mode === 'paused',
+      dead: mode === 'dead',
+      victory: mode === 'victory',
+      codex: mode === 'codex',
+      trials: mode === 'trials',
+    };
+    for (const [name, screen] of Object.entries(this.screens)) {
+      if (!screen) continue;
+      screen.classList.toggle('hidden', !show[name]);
+    }
+    this.hud?.classList.toggle('hidden', mode === 'title' || mode === 'trials');
+    document.body.dataset.mode = mode;
+    if (mode === 'title') this.refreshTitle();
+    if (mode === 'codex') this.refreshCodex();
+  }
+
+  refreshTitle() {
+    const game = this.game;
+    const save = game.saveSummary();
+    const line = $('title-save');
+    if (line) {
+      line.textContent = save
+        ? `Save found: Lv ${save.level} · ${save.score.toLocaleString('en-US')} score · ${save.bosses} boss${save.bosses === 1 ? '' : 'es'} felled`
+        : 'No save yet — a fresh dimension will grow.';
+    }
+    const roll = $('event-roll');
+    if (roll) {
+      const picks = [];
+      const pool = CHAOS_EVENTS.slice();
+      for (let i = 0; i < 6; i += 1) picks.push(pool[(i * 7 + game.seed) % pool.length].name);
+      roll.innerHTML = picks.map((name, i) => `<span style="--i:${i}">${name}</span>`).join('');
+    }
+    const build = $('title-build');
+    if (build) build.textContent = `world seed ${game.seed} · ${game.world.isles.length} sky isles · ${CHAOS_EVENTS.length} chaos events · 6 bosses`;
+  }
+
+  refreshCodex() {
+    const game = this.game;
+    const prog = game.progress;
+    const recipeList = $('recipe-list');
+    if (recipeList) {
+      recipeList.innerHTML = '';
+      for (const recipe of game.progress.recipes()) {
+        const row = document.createElement('button');
+        row.className = 'recipe';
+        const needs = recipe.need.map(([id, n]) => `${BLOCKS[id].name} ${prog.count(id)}/${n}`).join(' + ');
+        row.innerHTML = `<b>${recipe.name}</b><span>${needs}</span>`;
+        row.disabled = !prog.canCraft(recipe);
+        row.dataset.recipe = recipe.id;
+        recipeList.appendChild(row);
+      }
+    }
+    const pack = $('pack-list');
+    if (pack) pack.innerHTML = prog.packLine() || '<span class="small">Empty pack. Mine something.</span>';
+    const missions = $('mission-list');
+    if (missions) {
+      missions.innerHTML = prog.missions.map((m) => {
+        const def = MISSIONS.find((d) => d.id === m.id);
+        return `<div class="row ${m.done ? 'done' : ''}"><span>${def?.text ?? m.id}</span><i>${m.progress}/${def?.goal ?? 1}${m.done ? ' ✓' : ''}</i></div>`;
+      }).join('');
+    }
+    const achievements = $('achievement-list');
+    if (achievements) {
+      achievements.innerHTML = ACHIEVEMENTS.map((a) =>
+        `<div class="row ${prog.achievements.has(a.id) ? 'done' : ''}"><span>${a.name}</span><i>${prog.achievements.has(a.id) ? '✓' : '—'}</i></div>`).join('');
+    }
+    const classes = $('class-list');
+    if (classes) {
+      classes.innerHTML = '';
+      for (const klass of CLASSES) {
+        const row = document.createElement('button');
+        row.className = `class-row ${prog.classId === klass.id ? 'active' : ''}`;
+        row.dataset.class = klass.id;
+        row.style.setProperty('--class', klass.color);
+        row.innerHTML = `<b>${klass.name}</b><span>${klass.ability} · ${klass.cost} stamina</span><p>${klass.blurb}</p>`;
+        classes.appendChild(row);
+      }
+    }
+    const stats = $('codex-stats');
+    if (stats) {
+      stats.textContent = `Lv ${prog.level} · ${prog.score} score · ${prog.stats.mined} mined · ${prog.stats.placed} placed · ${prog.stats.kills} banished · ${game.chaos.finished} events survived`;
     }
   }
 
-  showDead(progress) {
-    $('death-line').textContent = progress.stats.deaths > 1 ? 'The verse keeps its dead. Rise again.' : 'The world got the better of you.';
-    $('death-events').textContent = `${progress.stats.events} events`;
-    $('death-mined').textContent = String(progress.stats.mined);
-    $('death-bosses').textContent = String(progress.stats.bosses);
+  showCodexTab() {
+    this.refreshCodex();
   }
 
-  showVictory() {
-    this.sync();
+  /** Fill the death screen's run summary. */
+  deathSummary(summary) {
+    const set = (id, value) => {
+      const el = $(id);
+      if (el) el.textContent = String(value);
+    };
+    set('death-line', summary.line ?? 'The dimension got the better of you.');
+    set('death-events', summary.events ?? 0);
+    set('death-mined', summary.mined ?? 0);
+    set('death-bosses', summary.bosses ?? 0);
+    set('death-score', (summary.score ?? 0).toLocaleString('en-US'));
+  }
+
+  /** Fill the victory screen's summary. */
+  victorySummary(summary) {
+    const set = (id, value) => {
+      const el = $(id);
+      if (el) el.textContent = String(value);
+    };
+    set('victory-score', (summary.score ?? 0).toLocaleString('en-US'));
+    set('victory-line', summary.line ?? 'The Chaos King falls. The verse settles. For now.');
   }
 }
